@@ -2,6 +2,13 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.22.5 — 2026-11-29
+
+Added: [`public-packages.sexp`](public-packages.sexp), the library's packages as data: the
+seventeen a caller may use and the four that are internal, with the version. A test holds
+it to the sources, to the system's version, to the README's table and to the sections of
+the interface reference. No source of the library changes. [Record](docs/batch22.md).
+
 ## 0.22.4 — 2026-11-29
 
 `coalton-linalg/sparse/rank-deficient`. [Record](docs/batch22.md).

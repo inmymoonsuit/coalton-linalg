@@ -196,6 +196,7 @@ recorded in the batch records, not rerun by this command.
 | `examples/` | Executable caller examples, exercised by tests |
 | `scripts/` | Configurable serial checks and inspection |
 | `docs/` | Contracts, derivation, provenance, verification, and design sources |
+| `public-packages.sexp` | The public and the internal packages as data, held to the sources by a test |
 | `toolchain.lock.json` | Installed dependency content and source-resolution pin |
 | `toolchain.sources.json` | Versioned public acquisition coordinates and archive hashes |
 
