@@ -30,7 +30,7 @@
            #:RefreshStatus #:Refreshed #:RefreshNothingKept #:RefreshBadTarget #:RefreshNoShift
            #:RefreshFactorRefused #:RefreshNonFinite
            #:refresh! #:refresh-to! #:default-refresh-fraction #:refreshed-count
-           #:step-norm-term #:step-outside-term
+           #:step-norm-term #:step-outside-term #:step-bound-measured?
            #:system-iterations #:system-factor-count #:system-iteration-limit
            #:SupportStatus #:SupportsClassed #:SupportsNoCertificate #:SupportsBadCut #:SupportsUndecided
            #:class-supports! #:supports-classed? #:dependent-sets #:dependent-set-count #:support-flags
@@ -118,7 +118,13 @@
     (parents (arr:LispArray UFix))
     (in-flags (cell:Cell (arr:LispArray UFix)))
     (deltas (arr:LispArray F64))
-    (notes (arr:LispArray UFix)))
+    (notes (arr:LispArray UFix))
+    (tilts (arr:LispArray F64))
+    (row-sums (arr:LispArray F64))
+    (row-magnitudes (arr:LispArray F64))
+    (row-extras (arr:LispArray F64))
+    (row-counts (arr:LispArray UFix))
+    (row-touched (arr:LispArray UFix)))
 
   (repr :transparent)
   (define-type KeptRows
@@ -234,7 +240,7 @@
         (arr:set! row-positions at q)
         (arr:set! cursor i (+ (arr:aref cursor i) 1))))
     ;; No certificate has proved a bound yet.
-    (let scale = (arr:make 6 0.0d0))
+    (let scale = (arr:make 7 0.0d0))
     (arr:set! scale 3 -1.0d0)
     (MkKeptRows
      (KeptStorage m n maximum-entries analysis column-starts row-indices row-starts row-columns row-positions
@@ -247,7 +253,9 @@
                   (cell:new None) (cell:new None) (cell:new None)
                   (arr:make (+ m 1) (the UFix 0)) (cell:new (arr:make 0 (the UFix 0))) (cell:new (arr:make 0 0.0d0))
                   (arr:make m (the UFix 0)) (arr:make m (the UFix 0)) (cell:new (arr:make 0 (the UFix 0)))
-                  (arr:make m -1.0d0) (arr:make 3 (the UFix 0)))))
+                  (arr:make m -1.0d0) (arr:make 3 (the UFix 0))
+                  (arr:make m -1.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0)
+                  (arr:make m (the UFix 0)) (arr:make m (the UFix 0)))))
 
   (declare analyze (csc:Matrix -> KeptRows))
   (define (analyze matrix)
@@ -346,7 +354,7 @@
 
   (declare vector-bound! (KeptStorage * UFix -> Void))
   (define (vector-bound! s position)
-    "Write into the bounds, at a position, an upper bound on the 2-norm of J^T v for the kept vector there and the divided values held, exact product, or infinity. Only the rows the vector touches are read. See docs/rank-deficient.md."
+    "Write into the bounds, at a position, an upper bound on the 2-norm of J^T v for the kept vector there and the divided values held, exact product, or infinity; and into the tilts, at that position, an upper bound on the 2-norm of J_S J^T v, the part of that image in the kept rows, or infinity. Only the rows the vector touches are read. See docs/rank-deficient.md."
     (let starts = (.row-starts s))
     (let columns = (.row-columns s))
     (let positions = (.row-positions s))
@@ -379,11 +387,38 @@
     ;; gamma(2c + 2) of the sum of the rounded products' magnitudes. A column no row of the
     ;; vector reaches is exactly zero and is not visited. The workspace is cleared as it is read.
     (let total = (cell:new 0.0d0))
+    (let column-starts = (.column-starts s))
+    (let row-indices = (.row-indices s))
+    (let flags = (.flags s))
+    (let row-sums = (.row-sums s))
+    (let row-magnitudes = (.row-magnitudes s))
+    (let row-extras = (.row-extras s))
+    (let row-counts = (.row-counts s))
+    (let row-touched = (.row-touched s))
+    (let rows-reached = (cell:new (the UFix 0)))
     (for ((k 0 (+ k 1))) :while (< k (cell:read reached))
       (let j = (arr:aref touched k))
       (let relative = (rounding (+ (* 2 (arr:aref counts j)) 2)))
       (let entry = (+ (abs (arr:aref sums j)) (* relative (arr:aref magnitudes j))))
       (cell:write! total (+ (cell:read total) (* entry entry)))
+      ;; The image's part in the kept rows, J_S (J^T v), a column of the image at a time. The
+      ;; exact entry of the image is within the allowance of the one computed, and that is
+      ;; carried through the second product beside its own rounding.
+      (let image = (arr:aref sums j))
+      (let allowance = (+ (* relative (arr:aref magnitudes j))
+                          (* (fp:count->float (+ (arr:aref counts j) 1)) fp:least-positive)))
+      (for ((q (arr:aref column-starts j) (+ q 1))) :while (< q (arr:aref column-starts (+ j 1)))
+        (let i = (arr:aref row-indices q))
+        (when (== (arr:aref flags i) 1)
+          (let a = (arr:aref entries q))
+          (let p = (* a image))
+          (when (== (arr:aref row-counts i) 0)
+            (arr:set! row-touched (cell:read rows-reached) i)
+            (cell:write! rows-reached (+ (cell:read rows-reached) 1)))
+          (arr:set! row-sums i (+ (arr:aref row-sums i) p))
+          (arr:set! row-magnitudes i (+ (arr:aref row-magnitudes i) (abs p)))
+          (arr:set! row-extras i (+ (arr:aref row-extras i) (* (abs a) allowance)))
+          (arr:set! row-counts i (+ (arr:aref row-counts i) 1))))
       (arr:set! sums j 0.0d0)
       (arr:set! magnitudes j 0.0d0)
       (arr:set! counts j 0))
@@ -393,6 +428,26 @@
     (arr:set! (.bounds s) position
               (if (finite? padded)
                   (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ order 10.0d0))) (math:sqrt padded))
+                  math:infinity))
+    ;; The same for the image's part in the kept rows: each entry within gamma(2c + 2) of its
+    ;; rounded products' magnitudes, plus what the image's own allowance brings, summed upward.
+    (let part = (cell:new 0.0d0))
+    (for ((k 0 (+ k 1))) :while (< k (cell:read rows-reached))
+      (let i = (arr:aref row-touched k))
+      (let c = (arr:aref row-counts i))
+      (let entry = (+ (+ (abs (arr:aref row-sums i)) (* (rounding (+ (* 2 c) 2)) (arr:aref row-magnitudes i)))
+                      (+ (* (+ 1.0d0 (* (* 4.0d0 fp:unit-roundoff) (fp:count->float (+ c 2)))) (arr:aref row-extras i))
+                         (* (fp:count->float (+ c 1)) fp:least-positive))))
+      (cell:write! part (+ (cell:read part) (* entry entry)))
+      (arr:set! row-sums i 0.0d0)
+      (arr:set! row-magnitudes i 0.0d0)
+      (arr:set! row-extras i 0.0d0)
+      (arr:set! row-counts i 0))
+    (let rows-order = (fp:count->float (cell:read rows-reached)))
+    (let part-padded = (+ (cell:read part) (* rows-order fp:least-positive)))
+    (arr:set! (.tilts s) position
+              (if (finite? part-padded)
+                  (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ rows-order 10.0d0))) (math:sqrt part-padded))
                   math:infinity)))
 
   (inline)
@@ -419,16 +474,27 @@
 
   (declare prove-bounds! (KeptStorage -> Boolean))
   (define (prove-bounds! s)
-    "Prove every kept vector's bound for the values held, and the gap bound from them, the root of the sum of their squares rounded upward. False when one is not finite."
+    "Prove every kept vector's bound for the values held, and the gap bound from them, the root of the sum of their squares rounded upward; and, the same way, the bound on the part of the vectors' images in the kept rows. False when a vector's bound or the gap bound is not finite."
     (let d = (arr:aref (.state s) 1))
     (let bounds = (.bounds s))
+    (let tilts = (.tilts s))
     (let total = (cell:new 0.0d0))
+    (let parts = (cell:new 0.0d0))
+    (arr:set! (.scale s) 6 math:infinity)
     (for ((p 0 (+ p 1))) :while (< p d)
       (vector-bound! s p)
       (let bound = (arr:aref bounds p))
       (unless (finite? bound) (return False))
-      (cell:write! total (+ (cell:read total) (* bound bound))))
+      (cell:write! total (+ (cell:read total) (* bound bound)))
+      (cell:write! parts (+ (cell:read parts) (* (arr:aref tilts p) (arr:aref tilts p)))))
     (let order = (fp:count->float d))
+    ;; The Frobenius norm of J_S J^T V over the kept vectors, upward. It may be infinite where
+    ;; the gap bound is not: the step's measured bound is then not to be had, and the other is.
+    (arr:set! (.scale s) 6
+              (if (== d 0)
+                  0.0d0
+                  (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ order 4.0d0)))
+                     (math:sqrt (+ (cell:read parts) (* order fp:least-positive))))))
     (let gap = (if (== d 0)
                    0.0d0
                    (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ order 4.0d0)))
@@ -531,7 +597,7 @@
     ;; What a step works in.
     (let d = (- m r))
     (let uses = (arr:make r (the UFix 0)))
-    (let marks = (arr:make 5 (the UFix 0)))
+    (let marks = (arr:make 6 (the UFix 0)))
     (let system = (left-out-system! s number r uses marks))
     (when (== (arr:aref marks 0) 1) (arr:set! marks 4 1))
     (let kept-list = (arr:make r (the UFix 0)))
@@ -545,7 +611,7 @@
     (for ((j 0 (+ j 1))) :while (< j n)
       (let extent = (- (arr:aref column-starts (+ j 1)) (arr:aref column-starts j)))
       (when (> extent (arr:aref longest 1)) (arr:set! longest 1 extent)))
-    (let figures = (arr:make 14 0.0d0))
+    (let figures = (arr:make 16 0.0d0))
     (arr:set! figures 0 -1.0d0)
     (arr:set! figures 1 -1.0d0)
     (cell:write! (.step s)
@@ -664,7 +730,7 @@
   (declare largest-singular-bounds! (csc:Matrix * UFix * arr:LispArray F64 * arr:LispArray F64
                                      * arr:LispArray F64 -> Void))
   (define (largest-singular-bounds! matrix steps work-columns work-rows out)
-    "Write into out[0] a lower bound and into out[1] an upper bound on the largest singular value of a stored matrix. The upper is (norm-1 * norm-infinity)^(1/2), rounded upward. The lower is the larger of two: the length of J v over that of v after steps of the power method from the longest row, lowered by a bound on the rounding of that one product and of the two lengths; and the length of the longest row or column, lowered likewise. It is 0 only for a matrix of zeros. work-columns has a column's length and work-rows a row's, and both are overwritten. See docs/rank-deficient.md."
+    "Write into out[0] a lower bound and into out[1] an upper bound on the largest singular value of a stored matrix. The upper is (norm-1 * norm-infinity)^(1/2), rounded upward. The lower is the larger of two: the length of J v over that of v after steps of the power method from the longest row plus the vector (1/2, 1/3, ...), lowered by a bound on the rounding of that one product and of the two lengths; and the length of the longest row or column, lowered likewise. It is 0 only for a matrix of zeros. work-columns has a column's length and work-rows a row's, and both are overwritten. See docs/rank-deficient.md."
     (let m = (csc:row-count matrix))
     (let n = (csc:column-count matrix))
     (unless (and (== (arr:length work-columns) n) (== (arr:length work-rows) m) (>= (arr:length out) 2))
@@ -718,18 +784,26 @@
       (when (> (arr:aref work-rows i) (cell:read longest-row))
         (cell:write! longest-row (arr:aref work-rows i))
         (cell:write! start-row i)))
-    ;; The lower bound by the power method. v starts as the longest row, the first of them:
-    ;; its image is at least as long as that row times v's own length, so no matrix but zero
-    ;; sends it to zero, as the vector of ones is sent by every row whose entries sum to zero.
-    ;; Each step is v <- J^T (J v), divided by its largest entry so that nothing grows. The
-    ;; last product J v is the one the bound is read from.
+    ;; The lower bound by the power method. v starts as the longest row, the first of them,
+    ;; divided by its largest entry, plus the vector (1/2, 1/3, 1/4, ...). The vector of ones
+    ;; is sent to zero by every row whose entries sum to zero; the row alone can be a singular
+    ;; vector of a smaller singular value, which the method then never leaves, and so can the
+    ;; row plus a multiple of the ones. The sum is never zero: the row's largest entry is 1 in
+    ;; magnitude and what is added to it is at most one half. Each step is
+    ;; v <- J^T (J v), divided by its largest entry so that nothing grows. The last product J v
+    ;; is the one the bound is read from.
     (cond
       ((> (cell:read longest-row) 0.0d0)
+       (let peak = (cell:new 0.0d0))
        (for ((j 0 (+ j 1))) :while (< j n)
          (arr:set! work-columns j 0.0d0)
          (for ((q (arr:aref pointers j) (+ q 1))) :while (< q (arr:aref pointers (+ j 1)))
            (when (== (arr:aref indices q) (cell:read start-row))
-             (arr:set! work-columns j (* (arr:aref values q) down))))))
+             (arr:set! work-columns j (* (arr:aref values q) down))
+             (when (> (abs (arr:aref work-columns j)) (cell:read peak))
+               (cell:write! peak (abs (arr:aref work-columns j)))))))
+       (for ((j 0 (+ j 1))) :while (< j n)
+         (arr:set! work-columns j (+ (/ (arr:aref work-columns j) (cell:read peak)) (/ 1.0d0 (fp:count->float (+ j 2)))))))
       (True
        (for ((j 0 (+ j 1))) :while (< j n)
          (arr:set! work-columns j 1.0d0))))
@@ -1248,6 +1322,112 @@
               (* (+ 1.0d0 (* (* 4.0d0 fp:unit-roundoff) (fp:count->float (+ (+ m n) 4))))
                  (math:sqrt (* (cell:read widest) (cell:read tallest))))))
 
+  (declare measured-terms! (KeptStorage * StepStorage * F64 * F64 -> Void))
+  (define (measured-terms! s ws tau gap)
+    "For the kept iterate [x; l] in best, the divided residual, and figures[10] already a bound on the 2-norm of t = r - J x: leave in figures[14] and figures[15] the two terms of a bound on the 2-norm of x - x*, x* the step of the matrix truncated at the kept count, measured from this x. The first is gap |q| + |x - J_S^T q| with q = -l / tau: what x has outside the truncated matrix's row space. The second is (|C^T t| + (|J_S J^T V|_F + gap^2) |t| / tau^2) / tau: the part of t in the truncated matrix's range, over the bound proved. Every norm is of exact quantities, each computed sum raised by its product bound. Either may be infinite. See docs/rank-deficient.md."
+    (let m = (.rows s))
+    (let n = (.columns s))
+    (let d = (arr:aref (.state s) 1))
+    (let r = (- m d))
+    (let flags = (.flags s))
+    (let numbers = (.numbers ws))
+    (let starts = (.row-starts s))
+    (let columns = (.row-columns s))
+    (let positions = (.row-positions s))
+    (let entries = (.entries s))
+    (let x = (.best ws))
+    (let residual = (.residual ws))
+    (let sums = (.sums s))
+    (let magnitudes = (.magnitudes s))
+    (let row-sums = (.row-sums s))
+    (let row-extras = (.row-extras s))
+    (let by-rows = (+ (arr:aref (.longest ws) 0) 2))
+    (let by-columns = (+ (arr:aref (.longest ws) 1) 2))
+    (let row-relative = (rounding (+ (* 2 by-rows) 2)))
+    (let column-relative = (rounding (+ (* 2 by-columns) 2)))
+    ;; tau x + J_S^T l by columns, and t = r - J x by rows with what each entry can be off by.
+    (for ((j 0 (+ j 1))) :while (< j n)
+      (let a = (* tau (arr:aref x j)))
+      (arr:set! sums j a)
+      (arr:set! magnitudes j (abs a)))
+    (let multipliers = (cell:new 0.0d0))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (let held = (== (arr:aref flags i) 1))
+      (let multiplier = (if held (arr:aref x (+ n (arr:aref numbers i))) 0.0d0))
+      (cell:write! multipliers (+ (cell:read multipliers) (* multiplier multiplier)))
+      (let sum = (cell:new (arr:aref residual i)))
+      (let magnitude = (cell:new (abs (arr:aref residual i))))
+      (for ((q (arr:aref starts i) (+ q 1))) :while (< q (arr:aref starts (+ i 1)))
+        (let j = (arr:aref columns q))
+        (let a = (arr:aref entries (arr:aref positions q)))
+        (when held
+          (let above = (* a multiplier))
+          (arr:set! sums j (+ (arr:aref sums j) above))
+          (arr:set! magnitudes j (+ (arr:aref magnitudes j) (abs above))))
+        (let across = (* a (arr:aref x j)))
+        (cell:write! sum (- (cell:read sum) across))
+        (cell:write! magnitude (+ (cell:read magnitude) (abs across))))
+      (arr:set! row-sums i (cell:read sum))
+      (arr:set! row-extras i (+ (* row-relative (cell:read magnitude)) (* (fp:count->float by-rows) fp:least-positive))))
+    (let top = (cell:new 0.0d0))
+    (for ((j 0 (+ j 1))) :while (< j n)
+      (let entry = (+ (+ (abs (arr:aref sums j)) (* column-relative (arr:aref magnitudes j)))
+                      (* (fp:count->float by-columns) fp:least-positive)))
+      (cell:write! top (+ (cell:read top) (* entry entry)))
+      (arr:set! sums j 0.0d0)
+      (arr:set! magnitudes j 0.0d0))
+    ;; C^T t: a kept row's own entry of t, and for each row left out its multipliers times its
+    ;; entry, the kept vector's values with the sign changed.
+    (let kept-sums = (.kept-sums ws))
+    (let kept-magnitudes = (.kept-magnitudes ws))
+    (let kept-extras = (.kept-extras ws))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (when (== (arr:aref flags i) 1)
+        (let k = (arr:aref numbers i))
+        (arr:set! kept-sums k (arr:aref row-sums i))
+        (arr:set! kept-magnitudes k (abs (arr:aref row-sums i)))
+        (arr:set! kept-extras k (arr:aref row-extras i))))
+    (let left = (rows:left-out-rows (.analysis s)))
+    (let vector-starts = (.vector-starts s))
+    (let vector-rows = (cell:read (.vector-rows s)))
+    (let vector-values = (cell:read (.vector-values s)))
+    (for ((p 0 (+ p 1))) :while (< p d)
+      (let own = (arr:aref row-sums (arr:aref left p)))
+      (let slack = (arr:aref row-extras (arr:aref left p)))
+      (for ((e (arr:aref vector-starts p) (+ e 1))) :while (< e (arr:aref vector-starts (+ p 1)))
+        (let k = (arr:aref numbers (arr:aref vector-rows e)))
+        (let product = (* (arr:aref vector-values e) own))
+        (arr:set! kept-sums k (- (arr:aref kept-sums k) product))
+        (arr:set! kept-magnitudes k (+ (arr:aref kept-magnitudes k) (abs product)))
+        (arr:set! kept-extras k (+ (arr:aref kept-extras k) (* (abs (arr:aref vector-values e)) slack)))))
+    (let across-relative = (rounding (+ (* 2 (+ d 1)) 2)))
+    (let lift = (+ 1.0d0 (* (* 4.0d0 fp:unit-roundoff) (fp:count->float (+ d 3)))))
+    (let projected = (cell:new 0.0d0))
+    (for ((k 0 (+ k 1))) :while (< k r)
+      (let entry = (+ (+ (abs (arr:aref kept-sums k)) (* across-relative (arr:aref kept-magnitudes k)))
+                      (+ (* lift (arr:aref kept-extras k)) (* (fp:count->float (+ d 2)) fp:least-positive))))
+      (cell:write! projected (+ (cell:read projected) (* entry entry))))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (arr:set! row-sums i 0.0d0)
+      (arr:set! row-extras i 0.0d0))
+    ;; The three lengths, upward, and the two terms.
+    (let margin = (+ 1.0d0 (* 64.0d0 fp:unit-roundoff)))
+    (let columns-order = (fp:count->float n))
+    (let kept-order = (fp:count->float r))
+    (let outside-rows = (/ (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ columns-order 10.0d0)))
+                              (math:sqrt (+ (cell:read top) (* columns-order fp:least-positive))))
+                           tau))
+    (let multiplier-length = (/ (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ kept-order 10.0d0)))
+                                   (math:sqrt (+ (cell:read multipliers) (* kept-order fp:least-positive))))
+                                tau))
+    (let in-range = (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ kept-order 10.0d0)))
+                       (math:sqrt (+ (cell:read projected) (* kept-order fp:least-positive)))))
+    (let figures = (.figures ws))
+    (let tilt = (* margin (+ (arr:aref (.scale s) 6) (* margin (* gap gap)))))
+    (let turned = (* margin (/ (* margin (/ (* margin (* tilt (arr:aref figures 10))) tau)) tau)))
+    (arr:set! figures 14 (* margin (+ (* margin (* gap multiplier-length)) (* margin outside-rows))))
+    (arr:set! figures 15 (* margin (/ (* margin (+ in-range turned)) tau))))
+
   (declare step! (KeptRows * arr:LispArray F64 * arr:LispArray F64 -> StepStatus))
   (define (step! kept r out)
     "Write the step -B^+ r for the matrix the standing certificate is of: B is that matrix with each row left out replaced by its kept combination of the kept rows, and B^+ r is its minimum-norm least squares solution. Two bounds then stand: on the distance from the exact step for B, and on the distance from the step of the matrix truncated at the kept count. Needs a standing certificate; allocates nothing. See docs/rank-deficient.md."
@@ -1276,11 +1456,11 @@
     ;; are the ones the standing certificate was issued on, in the divided matrix's units.
     (let tau = (arr:aref (.scale s) 4))
     (let gap = (arr:aref (.scale s) 2))
-    ;; Four times the gap bound not below the bound proved leaves no bound to reach. That is
-    ;; known from the certificate alone, and is said before anything is factored or solved.
+    ;; Four times the gap bound not below the bound proved leaves the bound from the norms
+    ;; alone with no solution. The bound measured from the step itself has no such condition.
     (let margin = (+ 1.0d0 (* 64.0d0 fp:unit-roundoff)))
     (let ratio = (/ (* 4.0d0 gap) tau))
-    (unless (< (* margin ratio) 1.0d0) (return StepBoundNotReached))
+    (let reachable = (< (* margin ratio) 1.0d0))
     (let factor = (ldlt:symbolic-factor symbolic))
     (when (/= (arr:aref st 4) 1)
       (let augmented = (cell:read (.augmented s)))
@@ -1391,12 +1571,25 @@
     (whole-residual! s ws)
     (let reach = (* margin (+ step-norm solve-bound)))
     (let outside = (* margin (+ (+ (arr:aref figures 10) (* (arr:aref figures 11) solve-bound)) (* gap reach))))
-    (let truncation = (/ (* margin (* (* 2.0d0 gap) (+ (/ (* 2.0d0 reach) tau) (/ (/ outside tau) tau))))
-                         (- 1.0d0 (* margin ratio))))
+    (let truncation = (if reachable
+                          (/ (* margin (* (* 2.0d0 gap) (+ (/ (* 2.0d0 reach) tau) (/ (/ outside tau) tau))))
+                             (- 1.0d0 (* margin ratio)))
+                          math:infinity))
     ;; The same in its two terms, each rounded upward by itself: they add to a little more.
-    (let norm-term = (/ (* margin (* (* 2.0d0 gap) (/ (* 2.0d0 reach) tau))) (- 1.0d0 (* margin ratio))))
-    (let outside-term = (/ (* margin (* (* 2.0d0 gap) (/ (/ outside tau) tau))) (- 1.0d0 (* margin ratio))))
-    (let whole = (* margin (+ solve-bound truncation)))
+    (let from-norms = (* margin (+ solve-bound truncation)))
+    ;; The bound measured from this step: what it has outside the truncated matrix's row space,
+    ;; and the part of its residual inside the truncated matrix's range. It is of the step as
+    ;; computed, and does not pass through the exact step for B. The smaller of the two stands.
+    (measured-terms! s ws tau gap)
+    (let measured = (* margin (+ (arr:aref figures 14) (arr:aref figures 15))))
+    (let taken = (< measured from-norms))
+    (let norm-term = (cond (taken (arr:aref figures 14))
+                           (reachable (/ (* margin (* (* 2.0d0 gap) (/ (* 2.0d0 reach) tau))) (- 1.0d0 (* margin ratio))))
+                           (True math:infinity)))
+    (let outside-term = (cond (taken (arr:aref figures 15))
+                              (reachable (/ (* margin (* (* 2.0d0 gap) (/ (/ outside tau) tau))) (- 1.0d0 (* margin ratio))))
+                              (True math:infinity)))
+    (let whole = (if taken measured from-norms))
     (unless (finite? whole) (return StepBoundNotReached))
     ;; Back to the caller's units, and against the residual: nothing is written unless all of it can be.
     (let by-residual = (arr:aref figures 5))
@@ -1422,6 +1615,7 @@
     (arr:set! figures 12 (restored-bound (scaled-product (* margin norm-term) by-residual by-matrix) 1.0d0))
     (arr:set! figures 13 (restored-bound (scaled-product (* margin outside-term) by-residual by-matrix) 1.0d0))
     (arr:set! marks 1 (cell:read corrections))
+    (arr:set! marks 5 (if taken 1 0))
     (arr:set! st 5 1)
     StepTaken)
 
@@ -1445,18 +1639,26 @@
 
   (declare step-bound (KeptRows -> F64))
   (define (step-bound kept)
-    "For the standing step x: an upper bound on the 2-norm of its distance from the step of the matrix truncated at the kept count, the minimum-norm least squares step a singular value decomposition cut at the certified floor gives. It includes the solve's bound. -1 when no step stands."
+    "For the standing step x: an upper bound on the 2-norm of its distance from the step of the matrix truncated at the kept count, the minimum-norm least squares step a singular value decomposition cut at the certified floor gives. It is the smaller of two proved bounds: one from the norms alone, which includes the solve's bound, and one measured from the step itself, which step-bound-measured? says was taken. -1 when no step stands."
     (step-figure kept 1 5))
 
   (declare step-norm-term (KeptRows -> F64))
   (define (step-norm-term kept)
-    "Of the standing step's distance to the truncated matrix's step, the term in the step's own norm, 4 g X / t over (1 - 4 g / t) with g the gap bound, t the bound proved and X a bound on the norm of the exact step for B. step-bound is step-solve-bound plus this plus step-outside-term to rounding: at least 0.99 of that sum, and above it by at most a few units of rounding. -1 when no step stands."
+    "Of the bound step-bound gives, the term for the step's own norm. Where the measured bound was taken it is g |q| + |x - J_S^T q|, g the gap bound and q the kept rows' multipliers, and step-bound is this plus step-outside-term to rounding. Where the bound from the norms was taken it is 4 g X / t over (1 - 4 g / t), t the bound proved and X a bound on the norm of the exact step for B, and step-bound is step-solve-bound plus this plus step-outside-term to rounding. -1 when no step stands."
     (step-figure kept 12 5))
 
   (declare step-outside-term (KeptRows -> F64))
   (define (step-outside-term kept)
-    "Of the same distance, the term in the residual outside the range, 2 g rho / t^2 over (1 - 4 g / t). -1 when no step stands."
+    "Of the same bound, the term for the residual. Where the measured bound was taken it is (|C^T t| + (|J_S J^T V| + g^2) |t| / t^2) / t for the residual t = r - J x: the part of it inside the truncated matrix's range. Otherwise 2 g rho / t^2 over (1 - 4 g / t), rho the residual outside the range. -1 when no step stands."
     (step-figure kept 13 5))
+
+  (declare step-bound-measured? (KeptRows -> Boolean))
+  (define (step-bound-measured? kept)
+    "Whether the standing step's bound is the one measured from the step itself, the smaller of the two there are; False when it is the one from the norms alone, and when no step stands."
+    (let s = (storage kept))
+    (match (cell:read (.step s))
+      ((None) False)
+      ((Some ws) (and (== (arr:aref (.state s) 5) 1) (== (arr:aref (.marks ws) 5) 1)))))
 
   (declare system-iterations (KeptRows -> UFix))
   (define (system-iterations kept)

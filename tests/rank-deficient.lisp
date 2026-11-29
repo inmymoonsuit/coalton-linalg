@@ -241,14 +241,15 @@ eigenvalue, and J^T J less the square of the lower has one that is not negative.
       (assert (and (= 0d0 (aref out 0)) (<= 0d0 (aref out 1) 1d-300)))
       ;; Rows whose entries sum to zero send the vector of ones to zero, and the power method
       ;; started there proved nothing: until 0.22.3 the lower bound here was 0. Two equal
-      ;; rows (-a, 0, a, 0) with the zeros stored have sigma_1 = 2 a exactly, and the longest row is
-      ;; the top right singular vector, so no step at all already reaches it.
+      ;; rows (-a, 0, a, 0) with the zeros stored have sigma_1 = 2 a exactly. With no step the
+      ;; bound is the longest row's length, a root two; one step reaches sigma_1, the rank being one.
       (let* ((a 1d-3) (rows (csc-from-entries 2 4 `((0 0 ,(- a)) (0 1 0) (0 2 ,a) (0 3 0)
                                                     (1 0 ,(- a)) (1 1 0) (1 2 ,a) (1 3 0))))
              (exact (* 4 (expt (rational a) 2))))
         (dolist (steps '(0 1 30))
           (assert (= 0 (rd-caller:bounds-code rows steps (zeros 4) (zeros 2) out)))
-          (assert (and (<= (expt (rational (aref out 0)) 2) exact) (>= (aref out 0) (* 2 a (- 1d0 1d-12))))
+          (assert (and (<= (expt (rational (aref out 0)) 2) exact)
+                       (>= (aref out 0) (* (if (= steps 0) (sqrt 2d0) 2) a (- 1d0 1d-12))))
                   () "Rows that sum to zero, ~D steps: the lower bound is ~S and sigma_1 is ~S." steps (aref out 0) (* 2 a))
           (assert (>= (expt (rational (aref out 1)) 2) exact) () "Its upper bound ~S is below sigma_1." (aref out 1))))
       ;; The longest column on its own. With no step the quotient from the longest row, (9/10, 1/2),
@@ -265,6 +266,15 @@ eigenvalue, and J^T J less the square of the lower has one that is not negative.
                                                            (if (= p q) (expt (rational (aref out 0)) 2) 0)))))
           (declare (ignore negative))
           (assert (plusp (+ positive zero)) () "The lower bound ~S is above the largest singular value." (aref out 0))))
+      ;; A longest row that is itself the right singular vector of the smaller singular value: rows
+      ;; (3, 3), (5/2, -5/2) and (5/2, -5/2). Along (1, 1) the squared singular value is 18, along
+      ;; (1, -1) it is 25, so sigma_1 = 5, and the longest row is (3, 3), of length root 18. Started
+      ;; from that row alone the method never leaves it and the bound stays at root 18.
+      (let* ((stuck (csc-from-entries 3 2 '((0 0 3) (0 1 3) (1 0 5/2) (1 1 -5/2) (2 0 5/2) (2 1 -5/2))))
+             (sigma 5d0))
+        (assert (= 0 (rd-caller:bounds-code stuck 30 (zeros 2) (zeros 3) out)))
+        (assert (<= (* sigma (- 1d0 1d-6)) (aref out 0) sigma) ()
+                "A longest row that is the smaller singular vector: the lower bound is ~S and sigma_1 is ~S." (aref out 0) sigma))
       ;; A single row: its length is sigma_1, reached from the row itself and by its length alone.
       (let ((row (csc-from-entries 1 3 '((0 0 3) (0 1 -4) (0 2 12)))))
         (assert (= 0 (rd-caller:bounds-code row 0 (zeros 3) (zeros 1) out)))
@@ -532,8 +542,11 @@ step. Returns the two exact squared distances; the second is nil where the rank 
          (solve-bound (rd:step-solve-bound kept)) (whole-bound (rd:step-bound kept))
          (ranked (= (dr-rank a) (rd:kept-count kept)))
          (for-a (and ranked (rd-distance-squared step (exact-minimum-norm a rhs)))))
-    (assert (and (rd:step-taken? kept) (<= 0d0 solve-bound whole-bound)) () "~A: the bounds are ~S and ~S." label
-            solve-bound whole-bound)
+    ;; The bound from the norms alone contains the solve's; the measured one is of the step as computed and may be
+    ;; the smaller of the two.
+    (assert (and (rd:step-taken? kept) (<= 0d0 solve-bound) (<= 0d0 whole-bound)
+                 (or (rd:step-bound-measured? kept) (<= solve-bound whole-bound)))
+            () "~A: the bounds are ~S and ~S." label solve-bound whole-bound)
     (assert (<= for-b (expt (rational solve-bound) 2)) ()
             "~A: the step is ~E from the exact step for B, and the solve's bound is ~E." label (sqrt (float for-b 1d0))
             solve-bound)
@@ -770,8 +783,11 @@ rounding of its own product."
       (assert (and (= 0 (rd:left-out-count kept)) (= 0 (rd-caller:certify-code kept 1d-9 1d-9))))
       (assert (= 0 (rd-caller:step-code kept residual out)))
       (rd-check-step "no row left out" kept (dr-dense 2 4 wide) 2 residual out)
-      (assert (<= (rd:step-solve-bound kept) (rd:step-bound kept) (* (rd:step-solve-bound kept) (+ 1d0 1d-12))) ()
-              "With no row left out the two bounds differ: ~S and ~S." (rd:step-solve-bound kept) (rd:step-bound kept)))
+      ;; With no row left out nothing is truncated: the bound from the norms is the solve's, and the one that
+      ;; stands is that or a smaller one.
+      (assert (<= 0d0 (rd:step-bound kept) (* (rd:step-solve-bound kept) (+ 1d0 1d-12))) ()
+              "With no row left out the step's bound ~S is above the solve's, ~S." (rd:step-bound kept)
+              (rd:step-solve-bound kept)))
     ;; Rows with no entry and rows of stored zeros beside real ones; one entry; a matrix of zeros,
     ;; whose step is zero.
     (let* ((entries '((0 0 1) (0 1 2) (2 0 0) (2 1 0) (3 0 2) (3 1 4) (4 1 5)))
@@ -807,19 +823,23 @@ rounding of its own product."
               (rd-caller:step-code kept (doubles 3d0 4d0) out))
       (assert (and (every #'zerop out) (<= 0d0 (rd:step-bound kept) 1d-100)) () "A matrix of zeros gave the step ~S within ~S." out
               (rd:step-bound kept)))
-    ;; Bound not reached. One kept row [1, 0] and a second that was equal to it when the vector was
-    ;; found and is 1.3 times it now: the gap bound is 0.3 and the kept row is proved above 0.35,
-    ;; so the certificate holds between them, and four times the gap is not below what is proved.
+    ;; Where the bound from the norms has no solution. One kept row [1, 0] and a second that was equal
+    ;; to it when the vector was found and is 1.3 times it now: the gap bound is 0.3 and the kept row
+    ;; is proved above 0.35, so the certificate holds between them, and four times the gap is not
+    ;; below what is proved. Until 0.22.5 that was StepBoundNotReached; the bound measured from the
+    ;; step has no such condition, and is held here against the exact step, 0.145 away.
     (let* ((kept-matrix (csc-from-entries 2 2 '((0 0 1) (1 0 1)))) (kept (rd:analyze kept-matrix)) (out (doubles 7d0 7d0)))
       (assert (= 0 (rd-caller:find-code kept kept-matrix 1d-6 1d-12)))
       (assert (= 0 (rd-caller:reprove-code kept (csc-from-entries 2 2 '((0 0 1) (1 0 1.3d0))))))
       (assert (<= 0.3d0 (rd:gap-bound kept) 0.3001d0) () "The premise: a gap bound of 0.3; it is ~S." (rd:gap-bound kept))
       (assert (= 0 (rd-caller:certify-code kept 0.35d0 0.35d0)))
-      (assert (= 5 (rd-caller:step-code kept (doubles 1d0 1d0) out)))
-      (assert (and (equalp out (doubles 7d0 7d0)) (not (rd:step-taken? kept)) (= -1d0 (rd:step-bound kept))))
-      ;; It is known from the gap bound and the bound proved alone, and nothing was factored for it.
-      (assert (= -1d0 (rd:solve-growth kept)) () "A step refused on the certificate's two numbers made a factor, of growth ~S."
-              (rd:solve-growth kept))
+      (assert (= 0 (rd-caller:step-code kept (doubles 1d0 1d0) out)))
+      (assert (and (rd:step-taken? kept) (rd:step-bound-measured? kept)) () "The step's bound is not the measured one.")
+      (multiple-value-bind (for-b for-a) (rd-check-step "rows 1.3 apart" kept (dr-dense 2 2 '((0 0 1) (1 0 1.3d0))) 2 (doubles 1d0 1d0) out)
+        (declare (ignore for-b))
+        (assert (and (> for-a 1/100) (<= (rd:step-bound kept) 5d0)) ()
+                "The premise: the step is far from the exact one; it is ~E away, within a bound of ~E." (sqrt (float for-a 1d0))
+                (rd:step-bound kept)))
       ;; The same rows 1.01 apart: the step is taken, and its bound covers the exact step.
       (let ((near '((0 0 1) (1 0 1.01d0))))
         (assert (= 0 (rd-caller:reprove-code kept (csc-from-entries 2 2 near))))
@@ -1169,9 +1189,10 @@ again. The step is the exact step either way."
       (assert (= 0 (rd-caller:step-code kept residual out)))
       (let ((solve (rd:step-solve-bound kept)) (in-norm (rd:step-norm-term kept)) (outside (rd:step-outside-term kept))
             (whole (rd:step-bound kept)))
-        (assert (and (plusp solve) (plusp in-norm) (plusp outside) (<= whole (* (+ solve in-norm outside) (+ 1d0 1d-12)))
-                     (>= whole (* 0.99d0 (+ solve in-norm outside))))
-                () "The whole bound ~S and its terms ~S, ~S and ~S." whole solve in-norm outside))
+        ;; The measured bound is its two terms; the one from the norms is the solve's bound and its two.
+        (let ((sum (if (rd:step-bound-measured? kept) (+ in-norm outside) (+ solve in-norm outside))))
+          (assert (and (plusp solve) (plusp in-norm) (plusp outside) (<= whole (* sum (+ 1d0 1d-12))) (>= whole (* 0.99d0 sum)))
+                  () "The whole bound ~S and its terms ~S, ~S and ~S." whole solve in-norm outside)))
       (assert (= 0 (rd:system-iterations kept)))
       (assert (= 2 (rd-caller:step-code kept (zeros 4) out)))
       (assert (and (= -1d0 (rd:step-norm-term kept)) (= -1d0 (rd:step-outside-term kept)) (= 0 (rd:system-iterations kept)))))
@@ -1782,6 +1803,191 @@ step for B. The step written is within step-bound of the truncated matrix's step
                           (sqrt (float distance 1d0)) (float bound 1d0)))))))))
     (format t "STEP-TRUNCATION-PASS cases=~D largest-distance-over-bound=~,3F~%" cases (sqrt (float largest 1d0)))))
 
+(defun rd-truncated-least-squares (a m n rhs)
+  "For a stored matrix of full rank in its smaller dimension whose smallest singular value is simple: J_k^+ r exactly,
+J_k the matrix truncated at one less than that rank. With G the smaller Gram matrix, l its smallest eigenvalue and P
+the projector onto that eigenvector, J_k^+ r is (I - P) G^-1 J^T r for a tall or square matrix and J^T (I - P) G^-1 r
+for a wide one. The characteristic polynomial and the adjugate of (x I - G) come from the Faddeev-LeVerrier
+recurrence in rationals; l is its only root in [c0/c1, k c0/c1], found by bisection to 2^-400 of that interval, so
+the vector is exact to far below a rounding of a double. Second value: l."
+  (let* ((tall (>= m n)) (k (if tall n m))
+         (g (build-matrix k (lambda (p q) (if tall
+                                             (loop :for i :below m :sum (* (aref a i p) (aref a i q)))
+                                             (loop :for j :below n :sum (* (aref a p j) (aref a q j)))))))
+         (identity (build-matrix k (lambda (p q) (if (= p q) 1 0))))
+         (times (lambda (x y) (build-matrix k (lambda (p q) (loop :for s :below k :sum (* (aref x p s) (aref y s q)))))))
+         (trace (lambda (x) (loop :for p :below k :sum (aref x p p))))
+         ;; ms[j] multiplies x^(k-1-j) in adj(x I - G); cs[j] multiplies x^(k-1-j) in the polynomial below x^k.
+         (ms (list identity)) (cs '()))
+    (loop :for step :from 1 :to k
+          :do (let* ((gm (funcall times g (first ms))) (c (- (/ (funcall trace gm) step))))
+                (push c cs)
+                (when (< step k)
+                  (push (build-matrix k (lambda (p q) (+ (aref gm p q) (if (= p q) c 0)))) ms))))
+    (setf ms (nreverse ms) cs (nreverse cs))
+    (flet ((poly (x) (let ((value 1)) (dolist (c cs value) (setf value (+ (* value x) c)))))
+           (adjugate (x) (let ((value (build-matrix k (lambda (p q) (declare (ignore p q)) 0))))
+                           (dolist (mk ms value)
+                             (setf value (build-matrix k (lambda (p q) (+ (* (aref value p q) x) (aref mk p q)))))))))
+      (let* ((c0 (first (last cs))) (c1 (first (last cs 2)))
+             (low (abs (/ c0 c1))) (high (* k low)))
+        (assert (plusp (abs c0)) () "The premise: the Gram matrix is not singular.")
+        ;; Exactly one root in the interval: the sign changes across it, and the next root is beyond it.
+        (setf low (* low (- 1 (expt 10 -30))) high (* high (+ 1 (expt 10 -30))))
+        (assert (minusp (* (signum (poly low)) (signum (poly high)))) ()
+                "The premise: the smallest eigenvalue is not alone in [~E, ~E]." (float low 1d0) (float high 1d0))
+        (dotimes (round 400)
+          (let ((middle (/ (+ low high) 2)))
+            (if (minusp (* (signum (poly low)) (signum (poly middle)))) (setf high middle) (setf low middle))))
+        (let* ((l (/ (+ low high) 2)) (adj (adjugate l)) (weight (funcall trace adj))
+               (inverse (let ((last-m (first (last ms)))) (build-matrix k (lambda (p q) (- (/ (aref last-m p q) c0))))))
+               (keep (build-matrix k (lambda (p q) (- (if (= p q) 1 0) (/ (aref adj p q) weight))))))
+          (flet ((apply-to (x v) (loop :for p :below k :collect (loop :for q :below k :for e :in v :sum (* (aref x p q) e)))))
+            (values (if tall
+                        (apply-to keep (apply-to inverse (loop :for j :below n
+                                                               :collect (loop :for i :below m :for e :in rhs :sum (* (aref a i j) e)))))
+                        (let ((w (apply-to keep (apply-to inverse rhs))))
+                          (loop :for j :below n :collect (loop :for i :below m :for e :in w :sum (* (aref a i j) e)))))
+                    l)))))))
+
+(defun rd-reference-solution (kept a m n rhs)
+  "The solution the step is measured against, exactly: the stored matrix's own minimum-norm least squares solution
+where its rank is the kept count, and nothing is truncated; the truncated matrix's where its rank is one more."
+  (if (= (dr-rank a) (rd:kept-count kept))
+      (exact-minimum-norm a rhs)
+      (values (rd-truncated-least-squares a m n rhs))))
+
+(defun rd-measured-check (label kept a m n residual out &key measured tightness)
+  "The standing step is within step-bound of the truncated matrix's step, exactly, whichever bound stands. Where
+MEASURED, the bound is the measured one and its two terms add to it; and, where TIGHTNESS is given, the bound is at
+most that many times the true distance or 1e-12 of the step's size, whichever is larger. Returns the bound over
+the distance."
+  (let* ((rhs (map 'list #'rational residual))
+         (truncated (rd-reference-solution kept a m n rhs))
+         (distance (rd-distance-squared out truncated)) (bound (rational (rd:step-bound kept)))
+         (size (sqrt (loop :for x :across out :sum (* x x))))
+         (terms (+ (rd:step-norm-term kept) (rd:step-outside-term kept))))
+    (assert (<= distance (+ (expt bound 2) (expt 10 -60))) ()
+            "~A: the step is ~E from the truncated matrix's step, and step-bound is ~E." label (sqrt (float distance 1d0))
+            (float bound 1d0))
+    (when measured
+      (assert (rd:step-bound-measured? kept) () "~A: the bound taken is the one from the norms, ~E." label (float bound 1d0)))
+    (when (rd:step-bound-measured? kept)
+      (assert (<= (* 0.99d0 terms) (rd:step-bound kept) (* terms (+ 1d0 1d-12))) ()
+              "~A: the measured bound ~E is not the sum of its terms, ~E and ~E." label (rd:step-bound kept)
+              (rd:step-norm-term kept) (rd:step-outside-term kept)))
+    (when tightness
+      (assert (<= (rd:step-bound kept) (* tightness (max (sqrt (float distance 1d0)) (* 1d-12 size)))) ()
+              "~A: the bound ~E is more than ~D times the distance ~E." label (rd:step-bound kept) tightness
+              (sqrt (float distance 1d0))))
+    (/ (rd:step-bound kept) (max (sqrt (float distance 1d0)) 1d-300))))
+
+(defun run-step-measured-tests ()
+  "The bound measured from the step itself. Three columns truncated to two, with one, two and three rows left out,
+found on a matrix of rank two and proved again for one a little off it, in two ways. Rows moved every way: the
+moved rows' images lie partly in the kept rows' row space, the measured bound pays for that with one more factor
+of the bound proved, and the bound from the norms is the smaller. Rows moved along (6, -3, 1), which is orthogonal
+to both kept rows: the images lie outside that row space, and the measured bound is the smaller. It is a bound
+and not an estimate: where the step happens to have nothing along the direction cut, the distance is far below it. And a square matrix of order six, a consumer's, whose sixth singular value is 8e-11 of its first, where
+the bound from the norms alone was three and a half times what its use allowed."
+  (let ((cases 0) (loosest 0d0) (measured-cases 0))
+    (dolist (case (list
+                   ;; rows 2.. are combinations of rows 0 and 1; then each is moved a little off.
+                   (list "one left out" 3 3 '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1) (2 1 3) (2 2 3))
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1.0004d0) (2 1 3.0003d0) (2 2 2.9995d0)) nil)
+                   (list "two left out" 4 3 '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1) (2 1 3) (2 2 3) (3 0 2) (3 1 3) (3 2 -3))
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1.0004d0) (2 1 3.0003d0) (2 2 2.9995d0)
+                           (3 0 2.0002d0) (3 1 2.9996d0) (3 2 -3.0005d0)) nil)
+                   (list "three left out" 5 3
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1) (2 1 3) (2 2 3) (3 0 2) (3 1 3) (3 2 -3) (4 0 1) (4 1 1) (4 2 -3))
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1.0004d0) (2 1 3.0003d0) (2 2 2.9995d0)
+                           (3 0 2.0002d0) (3 1 2.9996d0) (3 2 -3.0005d0) (4 0 0.9997d0) (4 1 1.0002d0) (4 2 -3.0001d0)) nil)
+                   ;; the same rows moved along (6, -3, 1) by 1e-4, -2e-4 and 3e-4.
+                   (list "one left out, moved out of the row space" 3 3 '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1) (2 1 3) (2 2 3))
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1.0006d0) (2 1 2.9997d0) (2 2 3.0001d0)) t)
+                   (list "two left out, moved out of the row space" 4 3
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1) (2 1 3) (2 2 3) (3 0 2) (3 1 3) (3 2 -3))
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1.0006d0) (2 1 2.9997d0) (2 2 3.0001d0)
+                           (3 0 1.9988d0) (3 1 3.0006d0) (3 2 -3.0002d0)) t)
+                   (list "three left out, moved out of the row space" 5 3
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1) (2 1 3) (2 2 3) (3 0 2) (3 1 3) (3 2 -3) (4 0 1) (4 1 1) (4 2 -3))
+                         '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 1.0006d0) (2 1 2.9997d0) (2 2 3.0001d0)
+                           (3 0 1.9988d0) (3 1 3.0006d0) (3 2 -3.0002d0) (4 0 1.0018d0) (4 1 0.9991d0) (4 2 -2.9997d0)) t)))
+      (destructuring-bind (label m n first second measured) case
+        (let* ((matrix (csc-from-entries m n first)) (other (csc-from-entries m n second)) (kept (rd:analyze matrix))
+               (a (dr-dense m n second)))
+          (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
+          (assert (= 2 (rd:kept-count kept)) () "~A: ~D rows kept." label (rd:kept-count kept))
+          (assert (= 0 (rd-caller:reprove-code kept other)))
+          (assert (= 0 (rd-caller:certify-code kept 0.05d0 0.05d0)) () "~A: not certified; the gap bound is ~S." label
+                  (rd:gap-bound kept))
+          (assert (= 3 (dr-rank a)) () "The premise: the stored matrix has rank three.")
+          (dolist (residual (list (coerce (loop :for i :below m :collect (- (* 0.75d0 (1+ i)) 1.25d0)) '(simple-array double-float (*)))
+                                  (coerce (loop :for i :below m :collect (if (evenp i) 2d0 -3d0)) '(simple-array double-float (*)))
+                                  (coerce (loop :for i :below m :collect (* 1d-3 (- i 1.5d0))) '(simple-array double-float (*)))))
+            (let ((out (zeros n)))
+              (assert (= 0 (rd-caller:step-code kept residual out)))
+              (incf cases)
+              (when (rd:step-bound-measured? kept) (incf measured-cases))
+              (let ((ratio (rd-measured-check label kept a m n residual out :measured measured)))
+                (when measured (setf loosest (max loosest ratio)))))))))
+    ;; The consumer's matrix and residual, every double as it was reported. Its sixth singular value is 1.6e-13 and
+    ;; its fifth 8.2e-6; the residual is 2e-5 outside the range. The bound from the norms alone was 1.1e-7, of which
+    ;; 2 g rho / t^2 is nearly all, and the true distance is below 1e-15.
+    (let* ((entries '((1 0 -0.00099999999999997d0) (2 0 2.274844853630259d-11) (3 0 2.378387312706594d-10)
+                      (0 1 0.001d0) (1 1 -2.443381912146224d-10) (2 1 -9.310230369420751d-05) (3 1 -0.0009999999999999716d0)
+                      (1 2 -0.0009999999999999716d0) (2 2 -2.443381912146224d-10) (3 2 2.377523785820966d-10) (4 2 1d-05)
+                      (1 3 -2.378387312706594d-10) (2 3 0.00099999999999997d0) (3 3 -0.0009996369275596614d0) (5 3 1d-05)
+                      (1 4 0.0009999999999999716d0) (3 4 -2.377523785820966d-10)
+                      (1 5 2.378387312706594d-10) (3 5 0.0009996369275596614d0)))
+           (matrix (csc-from-entries 6 6 entries)) (a (dr-dense 6 6 entries)) (kept (rd:analyze matrix))
+           (residual (doubles 1.8370850824003198d-08 2.730793806949805d-05 1.9995707628339688d-07 -4.886694481676532d-10 0d0
+                              -1.999798332555777d-05))
+           (bounds (zeros 2)) (out (zeros 6)))
+      (assert (= 0 (rd-caller:bounds-code matrix 30 (zeros 6) (zeros 6) bounds)))
+      (assert (= 0 (rd-caller:find-code kept matrix (* 1d-6 (aref bounds 1)) 1d-12)))
+      (assert (= 5 (rd:kept-count kept)) () "The consumer's matrix: ~D rows kept." (rd:kept-count kept))
+      (assert (= 0 (rd-caller:certify-code kept (* 2d-8 (aref bounds 0)) (* 2d-8 (aref bounds 1)))) ()
+              "The consumer's matrix: not certified; the gap bound is ~S." (rd:gap-bound kept))
+      (assert (= 0 (rd-caller:step-code kept residual out)))
+      (incf cases)
+      (incf measured-cases)
+      (rd-measured-check "the consumer's matrix" kept a 6 6 residual out :measured t)
+      ;; What its use allows is 3.1e-8; the bound from the norms was 1.1e-7.
+      (assert (<= (rd:step-bound kept) 1d-9) () "The consumer's matrix: step-bound is ~E." (rd:step-bound kept))
+      (assert (>= (rd:step-solve-bound kept) 0d0)))
+    ;; Where each part of the outside term is what covers the distance. Rows (4, 0, 0) and (0, 0.6, 0) are kept, the
+    ;; second near the bound the certificate proves, an eighth of the scale, so that the bound is not wide; row 2 was
+    ;; their sum.
+    ;; - Row 2 moved by 1e-5 along the second and third columns, and a residual (-2, -2, 2) that the range as found
+    ;;   does not reach: the step is nearly zero, the truncated matrix's range is tipped by the part of the move that
+    ;;   lies in the kept rows' row space, and the distance is that tip times the residual. The term in the vectors'
+    ;;   images covers it, within a factor eight: one power of the bound proved too few leaves it uncovered.
+    ;; - Row 2 moved by 1e-5 along the first column, and a residual (4, 0, 4) in the range as found: the residual
+    ;;   with the matrix itself is the move times the step, it lies in the range of C, and the term in C^T t covers
+    ;;   the distance, which is more than twice the term in the multipliers.
+    (dolist (case (list (list "the range tipped" '((0 0 4) (1 1 0.6d0) (2 0 4) (2 1 0.60001d0) (2 2 0.00001d0)) (doubles -2d0 -2d0 2d0) 10 8)
+                        (list "a residual in the range of C" '((0 0 4) (1 1 0.6d0) (2 0 4.00001d0) (2 1 0.6d0) (2 2 0)) (doubles 4d0 0d0 4d0)
+                              2 20)))
+      (destructuring-bind (label second residual beyond within) case
+        (let* ((first '((0 0 4) (1 1 0.6d0) (2 0 4) (2 1 0.6d0) (2 2 0)))
+               (matrix (csc-from-entries 3 3 first)) (kept (rd:analyze matrix)) (a (dr-dense 3 3 second)) (out (zeros 3)))
+          (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
+          (assert (= 2 (rd:kept-count kept)))
+          (assert (= 0 (rd-caller:reprove-code kept (csc-from-entries 3 3 second))))
+          (assert (= 0 (rd-caller:certify-code kept 0.05d0 0.05d0)))
+          (assert (= 0.5d0 (rd:proved-lower-bound kept)) () "The premise: the bound proved is 0.5; it is ~S." (rd:proved-lower-bound kept))
+          (assert (= 0 (rd-caller:step-code kept residual out)))
+          (incf cases)
+          (incf measured-cases)
+          (rd-measured-check label kept a 3 3 residual out :measured t)
+          (let ((distance (sqrt (float (rd-distance-squared out (rd-reference-solution kept a 3 3 (map 'list #'rational residual))) 1d0))))
+            (assert (and (> distance (* beyond (rd:step-norm-term kept))) (<= (rd:step-bound kept) (* within distance))) ()
+                    "~A, the premise: the distance ~E is not ~D times beyond the norm term ~E, or the bound ~E is more than ~D times it."
+                    label distance beyond (rd:step-norm-term kept) (rd:step-bound kept) within)))))
+    (assert (>= measured-cases 12) () "The premise: the measured bound stands in ~D cases of ~D." measured-cases cases)
+    (format t "STEP-MEASURED-PASS cases=~D measured=~D loosest-measured-bound-over-distance=~,1E~%" cases measured-cases loosest)))
+
 (defun run-rank-deficient-tests ()
   (run-rank-deficient-exact-tests)
   (run-rank-deficient-reprove-tests)
@@ -1797,5 +2003,6 @@ step for B. The step written is within step-bound of the truncated matrix's step
   (run-support-order-tests)
   (run-support-distance-tests)
   (run-step-truncation-tests)
+  (run-step-measured-tests)
   (run-rank-deficient-encapsulation-tests)
   (format t "RANK-DEFICIENT-TESTS-PASS~%"))

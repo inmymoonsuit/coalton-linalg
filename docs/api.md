@@ -300,7 +300,8 @@ A search withdraws the earlier set and its bounds. After the analysis only
 | `step!` | KeptRows * V * V -> StepStatus; the step −B⁺ r against a residual, for the certified matrix |
 | `step-taken?` | KeptRows -> Boolean |
 | `step-solve-bound`, `step-bound` | KeptRows -> F64; proved bounds on the standing step's distance from the exact step for B, and from the truncated matrix's step; otherwise -1 |
-| `step-norm-term`, `step-outside-term` | KeptRows -> F64; the two terms step-bound adds to step-solve-bound, in the step's norm and in the residual outside the range; otherwise -1 |
+| `step-bound-measured?` | KeptRows -> Boolean; whether the standing step's bound is the one measured from the step itself, the smaller of its two |
+| `step-norm-term`, `step-outside-term` | KeptRows -> F64; the two terms of the bound that stands, for the step's norm and for the residual: they sum to the measured bound, and with step-solve-bound to the other; otherwise -1 |
 | `step-corrections` | KeptRows -> UFix; corrections the standing step's refinement made |
 | `system-iterations` | KeptRows -> UFix; preconditioned iterations the standing step made on the system of the rows left out |
 | `system-factor-count` | KeptRows -> UFix; factorizations of that system since the search, the search's included |

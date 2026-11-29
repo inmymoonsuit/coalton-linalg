@@ -1,6 +1,6 @@
 # Batch 22: what a consumer measured
 
-State: **in progress.** Two of three items are built and verified at safety 1 and
+State: **completed.** All three items are built and verified at safety 1 and
 safety 0 on 2026-11-29, Windows/x86-64, SBCL 2.6.10 and the pinned Coalton compiler.
 
 ## What this is
@@ -10,7 +10,7 @@ a time, each released on its own:
 
 1. the lower bound of `largest-singular-bounds!`, which was 0 for a class of matrices;
 2. a sharper bound on the distance of a step from the truncated one, from what the step
-   itself shows; not built yet;
+   itself shows;
 3. a list of the public packages as data, held to the sources by a test.
 
 ## The lower bound on the largest singular value
@@ -29,6 +29,16 @@ larger of the quotient and the length of the longest row or column, each lowered
 rounding. One more pass over the entries, into the row work vector, and nothing new is
 allocated.
 
+**The start, changed again in 0.23.0.** The longest row alone was released in 0.22.4 and
+was wrong in its own way, found on the consumer's matrix of order six while the second
+item was measured: its longest row is a right singular vector of the second singular
+value, the method never left it, and the bound was 0.905 of the largest singular value
+where the vector of ones had reached it. The start is now the longest row, divided by its
+largest entry, plus the vector `(1/2, 1/3, 1/4, …)`. Half the vector of ones was tried in
+between and fails where the longest row is a multiple of the ones, which a test written
+for the purpose showed before it was released. On the consumer's matrix the bound is
+0.99998 of the largest singular value.
+
 **What holds it.** In `tests/rank-deficient.lisp`:
 
 - the consumer's matrix at 0, 1 and 30 steps: the lower bound is within 1e-12 of `2a`
@@ -44,7 +54,9 @@ allocated.
 
 | Planted | Caught by |
 | --- | --- |
-| The start set back to the vector of ones | The consumer's matrix with no step: 0.001414 against 0.002 |
+| The start set back to the vector of ones | The consumer's matrix after one step: 0.001414 against 0.002 |
+| The start set to the longest row alone | A longest row that is the smaller singular vector: 4.637 against 5 |
+| Half the vector of ones added in place of `(1/2, 1/3, …)` | The same matrix, the same figure |
 | The longest row and column left out of the bound | The long column: 1.5630 against 1.6186 |
 | The squared length taken for the length | The seeded matrices: a lower bound above the upper |
 
@@ -85,3 +97,88 @@ is written down, and the test holds the writing to everything that can be checke
 
 The comparison itself carries four controls of its own, run every time: a package left
 out, one listed twice, an internal path listed public, and a name the sources lack.
+
+## The bound measured from the step
+
+**What was measured.** On a consumer's matrix of order six, whose singular values run
+from 1.9e-3 down to 8.2e-6 and then 1.6e-13, with a residual 2.0e-5 outside the range,
+the step agreed with a singular value decomposition's to 8e-17 and `step-bound` said
+1.1e-7. What the consumer could accept was 3.1e-8, so it refused steps that were right.
+Nearly all of the 1.1e-7 is the term `2γρ/τ²`, which supposes that the residual outside
+the range lies where the two ranges differ most.
+
+**The bound.** For the step x as computed, with `t = r − J x`, q the kept rows'
+multipliers, V the kept vectors and C the identity on the kept rows over the multipliers
+of the rows left out,
+
+    ‖x − x*‖  ≤  γ ‖q‖ + ‖x − J_Sᵀ q‖  +  ( ‖Cᵀ t‖ + ( ‖J_S Jᵀ V‖_F + γ² ) ‖t‖ / τ² ) / τ .
+
+[The design](design-rank-deficient-step.md#the-bound-measured-from-the-step) derives it,
+and [the contract](rank-deficient.md) says what a caller reads. `step-bound` is the
+smaller of this and the bound there was, and `step-bound-measured?` says which.
+
+**On the consumer's matrix**, by the library: gap bound 1.61e-13, bound proved 7.63e-6,
+`step-bound` 2.25e-10, of which 2.20e-10 is `γ ‖q‖` and 5.5e-12 the rest, and the step is
+5.6e-17 from the truncated matrix's step in exact arithmetic. That is 500 times below
+what it was and 140 times below what the consumer can accept.
+
+**It is not always the smaller, which is why both are kept.** Of nine steps on matrices
+whose rows were moved every way, the bound from the norms stands in all nine: the moved
+rows' images lie partly in the kept rows' row space, and the measured bound carries that
+at one more power of 1/τ. Of nine on matrices whose rows were moved out of that row
+space, the measured bound stands in all nine. Where γ is only the rounding of a product
+it is again the bound from the norms.
+
+**It is a bound and not an estimate.** The widest it stands above the true distance in
+the tests is a factor 1.2e14, on a step that happens to have nothing along the direction
+cut: the distance there is 1e-17 and the bound 1.4e-3. Where a term of it is what covers
+the distance it is within a factor 8 and a factor 20, in the two cases built for that.
+
+**What changed for a caller**, all in [the changelog](../CHANGELOG.md): `step-bound` can
+be below `step-solve-bound`; a step is no longer refused because `4γ/τ ≥ 1`; one new
+accessor.
+
+**What it costs.** At each proof of the vectors' bounds, one more pass for each vector
+over the columns its image reaches, into five new arrays of a row's length. In a step,
+one more pass over the rows and one over the vectors. Nothing is allocated in a step, as
+before; the complete check measures it.
+
+**What holds it**, in `tests/rank-deficient.lisp`, against a reference in exact rational
+arithmetic. The truncated matrix's step is `(I − P) G⁻¹ Jᵀ r`, with G the Gram matrix, P
+the projector onto the eigenvector of its smallest eigenvalue, the characteristic
+polynomial and the adjugate from the Faddeev-LeVerrier recurrence, and the eigenvalue
+found by bisection to 2^-400 of its bracket:
+
+- 18 steps on matrices of three columns truncated to two, with one, two and three rows
+  left out, moved every way and moved out of the row space, three residuals each: the
+  step is within `step-bound` of the truncated step, whichever bound stands;
+- the consumer's matrix and residual: the same, the measured bound stands, and it is at
+  most 1e-9;
+- two cases built so that one part of the outside term is what covers the distance: the
+  range tipped by a move inside the kept rows' row space, under a residual the range does
+  not reach; and a residual in the range of C;
+- the eight cases there were of a matrix of two columns truncated to one, and every other
+  test of a step, whose bounds are held exactly as they were.
+
+Three assertions that were there changed, each because the bound's meaning did: that
+`step-solve-bound ≤ step-bound`; that the bound is the solve's plus two terms; and that
+`4γ/τ ≥ 1` refuses, where the step is now taken and held against the exact step, 0.145
+away within a bound of 3.9.
+
+**Planted defects**, each watched to fail and the source restored by its bytes. The run
+refuses to plant anything unless the unplanted tests pass first: an earlier run reported
+every plant caught while the tests were failing on their own.
+
+| Planted | Caught by |
+| --- | --- |
+| The vectors' images in the kept rows left out of the angle | A step 4.95e-3 from the exact one within a bound of 3.30e-3 |
+| The gap times the multipliers left out | A row moved out of the row space: 8.85e-5 within 5.10e-5 |
+| The residual's part in the range of C left out | The case built for it: 5.62e-6 within 2.50e-6 |
+| The angle carried at one power of 1/τ too few | The range tipped: 3.71e-5 within 2.08e-5 |
+| The outside term multiplied by τ in place of divided | The range tipped: 3.71e-5 within 2.60e-6 |
+| A row left out's multipliers added with the wrong sign | The measured bound no longer the smaller where it should be |
+| The larger of the two bounds taken | A step refused that was taken |
+| The measured mark never set | The two bounds' order, where the measured one stands |
+
+**Not reached by a test:** `StepBoundNotReached` for want of either bound. It needs the
+measured bound to be infinite, and no matrix in the tests makes it so.

@@ -2,6 +2,28 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.23.0 — 2026-11-29
+
+`coalton-linalg/sparse/rank-deficient`. [Record](docs/batch22.md).
+
+- **`step-bound` is the smaller of two proved bounds**: the one from the norms alone, as
+  before, and a new one measured from the step itself, from its residual, its multipliers
+  and the kept vectors' images. On a consumer's matrix of order six whose sixth singular
+  value is 8e-11 of its first, it is 2.3e-10 where the other was 1.1e-7. It is
+  never larger than it was.
+- **New: `step-bound-measured?`**, whether the bound that stands is the measured one.
+  `step-norm-term` and `step-outside-term` are then its two terms and sum to it; the
+  bound from the norms is `step-solve-bound` plus its two, as before.
+- **`step-bound` can be below `step-solve-bound`.** The measured bound is of the step as
+  computed and does not pass through the exact step for B. A caller that relied on
+  `step-solve-bound ≤ step-bound` must not.
+- **`step!` no longer returns `StepBoundNotReached` because `4γ/τ ≥ 1`.** The measured
+  bound has no such condition; the step is taken and its bound is wide.
+- `largest-singular-bounds!` starts its power method from the longest row plus the vector
+  `(1/2, 1/3, …)`. Started from the longest row alone, as in 0.22.4, it stayed at the
+  second singular value where that row is a singular vector of it. The lower bound of
+  most matrices moves again; it is a proved lower bound as before.
+
 ## 0.22.5 — 2026-11-29
 
 Added: [`public-packages.sexp`](public-packages.sexp), the library's packages as data: the

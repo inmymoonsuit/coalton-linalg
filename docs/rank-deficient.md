@@ -55,7 +55,8 @@ from it.
 - `step!(kept, r, out) -> StepStatus`: the step against a residual, for the matrix the
   standing certificate is of. Nothing is allocated.
 - `step-solve-bound(kept)`, `step-bound(kept)`: the two bounds of the standing step, −1
-  when none stands; `step-norm-term`, `step-outside-term`: the two terms that the second
+  when none stands; `step-bound-measured?`: which of its two bounds stands;
+  `step-norm-term`, `step-outside-term`: the two terms that the second
   adds to the first. `step-taken?`, `step-corrections`, `correction-limit`.
 - `system-iterations`, `system-factor-count`, `system-iteration-limit`: what the system
   of the rows left out cost the standing step, and since the search.
@@ -304,25 +305,58 @@ and differs from the matrix by at most the gap bound. Two bounds stand after a s
 - `step-solve-bound`: on `‖out + B⁺ r‖₂`, what the two solves below left.
 - `step-bound`: on the distance from out to **the step of the matrix truncated at the kept
   count**, `−J_r⁺ r` with `J_r` the nearest matrix of rank r, which is what a singular
-  value decomposition cut at the certified floor gives. It includes the first.
-- `step-norm-term` and `step-outside-term`: what the second adds to the first, in its two
-  terms, so that a caller can see which one a wide bound comes from. The second is the sum
-  of the first and these two to rounding: at least 0.99 of it, and above it by at most a
-  few units of rounding.
+  value decomposition cut at the certified floor gives. **It is the smaller of two proved
+  bounds**, one from the norms alone and one measured from the step itself, both below.
+- `step-bound-measured?`: whether the one that stands is the measured one.
+- `step-norm-term` and `step-outside-term`: the two terms of the bound that stands, so that
+  a caller can see which one a wide bound comes from. The measured bound is the sum of
+  its two terms; the bound from the norms is the solve's bound plus its two. Either sum
+  is the bound to rounding: at least 0.99 of it, and above it by at most a few units of
+  rounding.
 
-With γ the gap bound, τ the bound the certificate proved, x the exact step for B and
-`x*` the truncated one, the second adds to the first
+Write γ for the gap bound, τ for the bound the certificate proved, and `x*` for the
+truncated step.
+
+**The bound from the norms alone.** With x the exact step for B, it adds to the solve's
+bound
 
     ‖x − x*‖₂  ≤  2γ ( 2 X / τ + ρ / τ² ) / (1 − 4γ/τ) ,
 
 where X bounds `‖x‖₂` and ρ bounds the residual outside the range, `‖r − J x‖₂ + γ X`;
 [the design](design-rank-deficient-step.md#how-far-x-is-from-x) derives it. The term in
 X is `step-norm-term` and the term in ρ `step-outside-term`; the second carries the
-square of 1/τ and is the larger wherever the residual is far from the range. Each quantity
-in it is proved: the norms from computed vectors with their rounding allowed for, γ and τ
-by the certificate. **Where `4γ/τ` is not below 1 the inequality has no solution and the
-call is `StepBoundNotReached`.** A certificate holds whenever γ is below τ, so vectors
-that are far out of date can be certified and still be refused here.
+square of 1/τ and is the larger wherever the residual is far from the range. It supposes
+the worst of every direction it does not know: that the residual outside the range lies
+where the two ranges differ most. Where `4γ/τ` is not below 1 it has no solution.
+
+**The bound measured from the step.** For the step x as computed, `t = r − J x` its
+residual with the matrix itself, q the kept rows' multipliers the solve produced, V the
+kept vectors and C the identity on the kept rows over the multipliers of the rows left
+out,
+
+    ‖x − x*‖₂  ≤  γ ‖q‖ + ‖x − J_Sᵀ q‖  +  ( ‖Cᵀ t‖ + ( ‖J_S Jᵀ V‖_F + γ² ) ‖t‖ / τ² ) / τ .
+
+The first two terms are `step-norm-term`: what x has outside the truncated matrix's row
+space. The rest is `step-outside-term`: the part of the residual that lies inside the
+truncated matrix's range, over τ. [The design](design-rank-deficient-step.md#the-bound-measured-from-the-step)
+derives it. It needs no condition on γ/τ beyond the certificate's, and does not pass
+through the exact step for B.
+
+**Which is smaller, and why both are kept.** The measured bound replaces "the residual
+outside the range, wherever it points" by `‖J_S Jᵀ V‖`, which measures how far the kept
+vectors' images lie inside the kept rows' row space. Where a row left out differs from
+its combination of the kept rows by something outside that row space, as a relation that
+is nearly redundant does, that is small and the measured bound is smaller by orders of
+magnitude: on a consumer's matrix of order six, 2.2e-10 against 1.1e-7. Where the
+difference lies inside the row space, or where γ is itself only rounding, `‖J_S Jᵀ V‖`
+is about `σ₁ γ` and the measured bound is the larger by about `σ₁/τ`. Neither contains
+the other, both are proved, and the smaller stands. **Neither is an estimate of the
+distance**: a step that happens to have nothing along the direction cut is closer to the
+truncated step than either says.
+
+**`StepBoundNotReached` no longer follows from `4γ/τ ≥ 1` alone.** Until 0.22.5 it did.
+A certificate holds whenever γ is below τ, and the measured bound then stands; it is
+wide there, as it should be.
 
 | StepStatus | Meaning |
 | --- | --- |
@@ -331,7 +365,7 @@ that are far out of date can be certified and still be refused here.
 | StepBadSize | The residual has not the row count, or the output not the column count |
 | StepNonFiniteRhs | An entry of the residual was not finite |
 | StepFactorRefused | The system of the rows left out, or the kept rows' solve, could not be factored |
-| StepBoundNotReached | `4γ/τ ≥ 1`; or a residual of a solve was not finite; or the refinement was still at least halving its bound at its last correction |
+| StepBoundNotReached | Neither bound is finite; or a residual of a solve was not finite; or the refinement was still at least halving its bound at its last correction |
 | StepNonFiniteResult | The step cannot be held in the caller's units |
 
 Every status but the first writes nothing to `out` and leaves no step standing. A step
@@ -505,22 +539,30 @@ different times.
 
 - The upper is `(‖J‖₁ ‖J‖_∞)^½`, rounded upward.
 - The lower is the larger of two numbers. The first is `‖J v‖₂ / ‖v‖₂` for the vector the
-  power method reaches in `steps` steps **from the longest row**, the first of them. That
-  quotient is a lower bound whatever v is; what is returned is lowered by a bound on the
-  rounding of that one product and of the two lengths, so that it holds for the exact
-  quantities. The second is the length of the longest row or column, which is the image of
-  a unit vector under `Jᵀ` or J, lowered likewise. The bound is 0 only for a matrix of zeros.
+  power method reaches in `steps` steps from a start described below. That quotient is a
+  lower bound whatever v is; what is returned is lowered by a bound on the rounding of
+  that one product and of the two lengths, so that it holds for the exact quantities. The
+  second is the length of the longest row or column, which is the image of a unit vector
+  under `Jᵀ` or J, lowered likewise. The bound is 0 only for a matrix of zeros.
 
-**Why the longest row.** Until 0.22.3 the power method started from the vector of ones,
-and every row whose entries sum to zero sends that vector to zero: for the matrix of two
-equal rows `(−a, 0, a, 0)` it returned a lower bound of 0 where `σ₁ = 2a`. The image of a
-row under J has that row's squared length as one of its entries, so a row that is not zero
-is never sent to zero, and the quotient from it is at least its length before any step.
-The quotient does not fall from one step to the next in exact arithmetic, so more steps
-do not lose that. **What the start does not give** is the largest singular value of a
-part of the matrix that the longest row has no entry in common with, directly or through
-other rows: for a matrix of two blocks the method stays in the block of the longest row,
-and the bound is that block's. It is a lower bound all the same.
+**The start** is the longest row, the first of them, divided by its largest entry, plus
+the vector `(1/2, 1/3, 1/4, …)`. Three starts were tried and two were found wanting, each
+by a matrix that is ordinary:
+
+- *The vector of ones*, until 0.22.3. Every row whose entries sum to zero sends it to
+  zero: for two equal rows `(−a, 0, a, 0)` the bound was 0 where `σ₁ = 2a`.
+- *The longest row alone*, in 0.22.4 and 0.22.5. A row can be a right singular vector of
+  a smaller singular value, and the method then never leaves it: for a consumer's matrix
+  of order six the bound stayed at the second singular value, 0.905 of the first, where
+  the vector of ones had reached the first.
+- *The longest row plus a multiple of the ones* fails the same way where that row is a
+  multiple of the ones.
+
+What is added now is not constant, so that neither argument applies to it, and it is at
+most half the row's largest entry, so that the sum is never zero. **No start is right for
+every matrix**: one whose top right singular vector is orthogonal to this start exactly
+is not found by it. The second number, the longest row or column, holds whatever the
+method does.
 
 Thirty steps gave a pair within a factor of 2.2 on every matrix tested. A caller that
 needs a floor as a fraction of the largest singular value multiplies the fraction by

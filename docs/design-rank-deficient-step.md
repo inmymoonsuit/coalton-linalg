@@ -183,6 +183,76 @@ their refinements' final residuals over τ. **Each of those is a proved residual
 with its [product bound](dependent-rows.md#what-is-proved) as the null vectors' are, and
 not a residual computed in floating point and taken at its word.
 
+## The bound measured from the step
+
+Added in [Batch 22](batch22.md), after a consumer measured the bound above at a thousand
+million times the true distance on a matrix whose cut was clean.
+
+The bound above knows three numbers, γ, τ and the size of the residual outside the range,
+and supposes the worst of everything else. Once a step is computed there is more to know.
+Write `A = J_r`, with `P_r` the projector onto its range, so that `A = P_r J`; `U₂` for
+the orthogonal complement of that range, of dimension d, the number of rows left out; and
+`V₂` for the complement of A's row space.
+
+**For any vector x**, `x* − A⁺A x = A⁺ (r − A x) = A⁺ P_r (r − J x)`, since `A⁺ = A⁺ P_r`.
+So with `t = r − J x`,
+
+    ‖x − x*‖  ≤  ‖(I − A⁺A) x‖  +  ‖P_r t‖ / σ_r(J) ,
+
+and `σ_r(J) ≥ τ` by (b). No exact step for B appears: x is the step as computed.
+
+**The first term: what x has outside A's row space.** For any q,
+`(I − A⁺A) x = V₂ V₂ᵀ (J_Sᵀ q) + V₂ V₂ᵀ (x − J_Sᵀ q)`. The rows of `J_S` are rows of J, so
+`‖J_S V₂‖ ≤ ‖J V₂‖ = σ_{r+1}(J) ≤ γ` by (a), and
+
+    ‖(I − A⁺A) x‖  ≤  γ ‖q‖ + ‖x − J_Sᵀ q‖ .
+
+The solve on the kept rows produces a q with its x: the multiplier block of the augmented
+system, over the shift. The second norm is that system's first block residual, formed
+with its product bound.
+
+**The second term: the part of t inside A's range.** `P_r = I − P_{U₂}`. The kept vectors
+V span a space of the same dimension d, and by their construction `Cᵀ V = 0`: the span of
+V is exactly the complement of the range of C, whatever the multipliers' accuracy, because
+C is defined from the multipliers the vectors hold. So `I − P_V = P_C`, and
+
+    ‖P_r t‖  ≤  ‖P_C t‖ + ‖P_V − P_{U₂}‖ ‖t‖  ≤  ‖Cᵀ t‖ + sin θ ‖t‖ ,
+
+using that `Cᵀ C = I + Wᵀ W` has no eigenvalue below 1, and writing θ for the largest
+angle between the span of V and `U₂`, two spaces of one dimension.
+
+**The angle.** For a unit vector `w = V a / ‖V a‖`, the part of w in A's range is
+`U₁ U₁ᵀ w`, and `U₁ᵀ = Σ₁⁻¹ V₁ᵀ Jᵀ`, so `‖U₁ᵀ w‖ ≤ ‖V₁ᵀ (Jᵀ V) a‖ / (τ ‖V a‖)`. V has an
+identity among its rows, so `‖V a‖ ≥ ‖a‖`. Write `Z = Jᵀ V`; its Frobenius norm is at most
+γ, which is how γ is defined. `V₁` spans A's row space, and the kept rows' row space is
+within `γ/τ` of it: `(I − V₁V₁ᵀ) J_Sᵀ = V₂ V₂ᵀ J_Sᵀ` has norm at most γ, and
+`J_Sᵀ (J_S J_Sᵀ)⁻¹` norm at most 1/τ by (c). The projection of `Z a` onto the kept rows'
+row space is `J_S⁺ J_S Z a`, of norm at most `‖J_S Z‖ ‖a‖ / τ`. Together
+
+    sin θ  ≤  ( ‖J_S Z‖_F / τ + γ · γ / τ ) / τ  =  ( ‖J_S Jᵀ V‖_F + γ² ) / τ² .
+
+**Together**,
+
+    ‖x − x*‖  ≤  γ ‖q‖ + ‖x − J_Sᵀ q‖  +  ( ‖Cᵀ t‖ + ( ‖J_S Jᵀ V‖_F + γ² ) ‖t‖ / τ² ) / τ .
+
+**What is computed, and when.** `‖J_S Jᵀ V‖_F` depends on the matrix and the vectors and
+not on the residual: it is proved with the vectors' own bounds, by the search, a reproof
+and a refresh, one more pass over the columns each vector's image reaches. The image is
+computed in floating point, and what each of its entries can be off by is carried through
+the second product beside that product's own rounding, so the number is a bound on the
+exact matrix's exact product. The rest is formed in the step: one pass over the rows for t
+and the first block's residual, and one over the vectors for `Cᵀ t`.
+
+**Where it is not the smaller.** `‖J_S Jᵀ V‖` is at most `σ₁ γ`, and is about that when
+the vectors' images lie in the kept rows' row space: the outside term is then
+`σ₁ γ ‖t‖ / τ³`, larger than the first bound's `2γρ/τ²` by about `σ₁/τ`. That is the case
+of a row that differs from its combination by something the kept rows already span, and
+the case where γ is only the rounding of the product, whose direction is anyone's. The
+image's rounding is itself about `u σ₁ ‖v‖` an entry and is carried at `σ₁/τ³`, which
+puts a floor of about `u σ₁² ‖t‖ / τ³` under the outside term in double arithmetic.
+Forming the image with error-free products would lower it; nothing measured has needed
+that, and it is not built.
+
 ## Supports of left null vectors
 
 For a row t left out, its exact multipliers are `w_t = a_t J_S⁺`, unique because the kept
