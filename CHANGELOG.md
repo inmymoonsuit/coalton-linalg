@@ -2,6 +2,16 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.22.4 — 2026-11-29
+
+`coalton-linalg/sparse/rank-deficient`. [Record](docs/batch22.md).
+
+- **`largest-singular-bounds!` no longer returns a lower bound of 0 for a matrix whose rows
+  each sum to zero.** The power method starts from the longest row in place of the vector
+  of ones, and the bound is never below the length of the longest row or column. The
+  lower bound of every other matrix changes too, since the start did; it is a proved
+  lower bound as before, and the upper bound is unchanged.
+
 ## 0.22.3 — 2026-11-23
 
 Changed: the pinned Coalton compiler moves from `deb300be` to `d41420e`, and the sources

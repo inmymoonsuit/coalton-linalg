@@ -664,7 +664,7 @@
   (declare largest-singular-bounds! (csc:Matrix * UFix * arr:LispArray F64 * arr:LispArray F64
                                      * arr:LispArray F64 -> Void))
   (define (largest-singular-bounds! matrix steps work-columns work-rows out)
-    "Write into out[0] a lower bound and into out[1] an upper bound on the largest singular value of a stored matrix. The upper is (norm-1 * norm-infinity)^(1/2), rounded upward. The lower is the length of J v over that of v after steps of the power method from the vector of ones, lowered by a bound on the rounding of that one product and of the two lengths; 0 when it cannot be had. work-columns has a column's length and work-rows a row's, and both are overwritten. See docs/rank-deficient.md."
+    "Write into out[0] a lower bound and into out[1] an upper bound on the largest singular value of a stored matrix. The upper is (norm-1 * norm-infinity)^(1/2), rounded upward. The lower is the larger of two: the length of J v over that of v after steps of the power method from the longest row, lowered by a bound on the rounding of that one product and of the two lengths; and the length of the longest row or column, lowered likewise. It is 0 only for a matrix of zeros. work-columns has a column's length and work-rows a row's, and both are overwritten. See docs/rank-deficient.md."
     (let m = (csc:row-count matrix))
     (let n = (csc:column-count matrix))
     (unless (and (== (arr:length work-columns) n) (== (arr:length work-rows) m) (>= (arr:length out) 2))
@@ -700,10 +700,39 @@
     (let terms = (fp:count->float (+ (+ m n) 4)))
     (let upper = (* (+ 1.0d0 (* (* 4.0d0 fp:unit-roundoff) terms))
                     (math:sqrt (* (cell:read widest) (cell:read tallest)))))
-    ;; The lower bound. v starts as ones; each step is v <- J^T (J v), divided by its largest
-    ;; entry so that nothing grows. The last product J v is the one the bound is read from.
+    ;; The squared lengths of the columns and of the rows. The length of either is a lower
+    ;; bound on its own, J e_j and J^T e_i being images of unit vectors.
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (arr:set! work-rows i 0.0d0))
+    (let longest-column = (cell:new 0.0d0))
     (for ((j 0 (+ j 1))) :while (< j n)
-      (arr:set! work-columns j 1.0d0))
+      (let sum = (cell:new 0.0d0))
+      (for ((q (arr:aref pointers j) (+ q 1))) :while (< q (arr:aref pointers (+ j 1)))
+        (let a = (* (arr:aref values q) down))
+        (cell:write! sum (+ (cell:read sum) (* a a)))
+        (arr:set! work-rows (arr:aref indices q) (+ (arr:aref work-rows (arr:aref indices q)) (* a a))))
+      (when (> (cell:read sum) (cell:read longest-column)) (cell:write! longest-column (cell:read sum))))
+    (let longest-row = (cell:new 0.0d0))
+    (let start-row = (cell:new (the UFix 0)))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (when (> (arr:aref work-rows i) (cell:read longest-row))
+        (cell:write! longest-row (arr:aref work-rows i))
+        (cell:write! start-row i)))
+    ;; The lower bound by the power method. v starts as the longest row, the first of them:
+    ;; its image is at least as long as that row times v's own length, so no matrix but zero
+    ;; sends it to zero, as the vector of ones is sent by every row whose entries sum to zero.
+    ;; Each step is v <- J^T (J v), divided by its largest entry so that nothing grows. The
+    ;; last product J v is the one the bound is read from.
+    (cond
+      ((> (cell:read longest-row) 0.0d0)
+       (for ((j 0 (+ j 1))) :while (< j n)
+         (arr:set! work-columns j 0.0d0)
+         (for ((q (arr:aref pointers j) (+ q 1))) :while (< q (arr:aref pointers (+ j 1)))
+           (when (== (arr:aref indices q) (cell:read start-row))
+             (arr:set! work-columns j (* (arr:aref values q) down))))))
+      (True
+       (for ((j 0 (+ j 1))) :while (< j n)
+         (arr:set! work-columns j 1.0d0))))
     (let product-length = (cell:new 0.0d0))
     (let product-slack = (cell:new 0.0d0))
     (let vector-length = (cell:new 0.0d0))
@@ -768,7 +797,13 @@
     (let lower = (if (and (> numerator 0.0d0) (> denominator 0.0d0) (finite? denominator))
                      (/ numerator denominator)
                      0.0d0))
-    (arr:set! out 0 (inline (lowered (* lower (- 1.0d0 margin)) up)))
+    ;; The longest row or column, downward: the sum of squares is within gamma of the exact
+    ;; one and each square within the smallest positive number of its own, and the root is
+    ;; rounded once.
+    (let squares = (max (cell:read longest-column) (cell:read longest-row)))
+    (let held = (- (* squares (- 1.0d0 margin)) (* terms fp:least-positive)))
+    (let longest = (if (> held 0.0d0) (* (math:sqrt held) (- 1.0d0 margin)) 0.0d0))
+    (arr:set! out 0 (inline (lowered (max (* lower (- 1.0d0 margin)) longest) up)))
     (arr:set! out 1 (restored-bound upper up)))
 
   (declare try-floor! (KeptStorage * aug:AugmentedPlan * ldlt:Symbolic * F64 -> UFix))

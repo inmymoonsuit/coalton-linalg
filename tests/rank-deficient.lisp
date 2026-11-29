@@ -239,6 +239,36 @@ eigenvalue, and J^T J less the square of the lower has one that is not negative.
       (assert (<= (* 4d0 (- 1d0 1d-9)) (aref out 0) 4d0 (aref out 1)) () "A diagonal matrix's bounds are ~S." out)
       (assert (= 0 (rd-caller:bounds-code (csc-from-entries 2 2 '((0 0 0))) 5 (zeros 2) (zeros 2) out)))
       (assert (and (= 0d0 (aref out 0)) (<= 0d0 (aref out 1) 1d-300)))
+      ;; Rows whose entries sum to zero send the vector of ones to zero, and the power method
+      ;; started there proved nothing: until 0.22.3 the lower bound here was 0. Two equal
+      ;; rows (-a, 0, a, 0) with the zeros stored have sigma_1 = 2 a exactly, and the longest row is
+      ;; the top right singular vector, so no step at all already reaches it.
+      (let* ((a 1d-3) (rows (csc-from-entries 2 4 `((0 0 ,(- a)) (0 1 0) (0 2 ,a) (0 3 0)
+                                                    (1 0 ,(- a)) (1 1 0) (1 2 ,a) (1 3 0))))
+             (exact (* 4 (expt (rational a) 2))))
+        (dolist (steps '(0 1 30))
+          (assert (= 0 (rd-caller:bounds-code rows steps (zeros 4) (zeros 2) out)))
+          (assert (and (<= (expt (rational (aref out 0)) 2) exact) (>= (aref out 0) (* 2 a (- 1d0 1d-12))))
+                  () "Rows that sum to zero, ~D steps: the lower bound is ~S and sigma_1 is ~S." steps (aref out 0) (* 2 a))
+          (assert (>= (expt (rational (aref out 1)) 2) exact) () "Its upper bound ~S is below sigma_1." (aref out 1))))
+      ;; The longest column on its own. With no step the quotient from the longest row, (9/10, 1/2),
+      ;; is 1.5615...; the first column is longer, (1 + 81/100 + 81/100)^(1/2) = 1.6186..., and the
+      ;; bound is at least that. Both are below sigma_1, held exactly.
+      (let* ((tall (csc-from-entries 3 2 '((0 0 1) (1 0 9/10) (2 0 9/10) (2 1 1/2))))
+             (a (dr-dense 3 2 '((0 0 1) (1 0 9/10) (2 0 9/10) (2 1 1/2))))
+             (column (sqrt (+ 1d0 (* 2 (expt 0.9d0 2))))))
+        (assert (= 0 (rd-caller:bounds-code tall 0 (zeros 2) (zeros 3) out)))
+        (assert (>= (aref out 0) (* column (- 1d0 1d-12))) ()
+                "With no step the lower bound ~S is below the longest column, ~S." (aref out 0) column)
+        (multiple-value-bind (positive negative zero)
+            (exact-inertia (build-matrix 2 (lambda (p q) (- (loop :for i :below 3 :sum (* (rational (aref a i p)) (rational (aref a i q))))
+                                                           (if (= p q) (expt (rational (aref out 0)) 2) 0)))))
+          (declare (ignore negative))
+          (assert (plusp (+ positive zero)) () "The lower bound ~S is above the largest singular value." (aref out 0))))
+      ;; A single row: its length is sigma_1, reached from the row itself and by its length alone.
+      (let ((row (csc-from-entries 1 3 '((0 0 3) (0 1 -4) (0 2 12)))))
+        (assert (= 0 (rd-caller:bounds-code row 0 (zeros 3) (zeros 1) out)))
+        (assert (<= (* 13d0 (- 1d0 1d-12)) (aref out 0) 13d0 (aref out 1)) () "A single row's bounds are ~S." out))
       ;; Lengths and shared arrays are typed errors.
       (assert (= 92 (rd-caller:bounds-code matrix 5 (zeros 3) (zeros 2) out)))
       (assert (= 92 (rd-caller:bounds-code matrix 5 (zeros 2) (zeros 2) (zeros 1))))

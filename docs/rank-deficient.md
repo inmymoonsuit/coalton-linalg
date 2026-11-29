@@ -504,10 +504,23 @@ different times.
 `largest-singular-bounds!` writes two numbers with `out[0] ≤ σ₁ ≤ out[1]`.
 
 - The upper is `(‖J‖₁ ‖J‖_∞)^½`, rounded upward.
-- The lower is `‖J v‖₂ / ‖v‖₂` for the vector the power method reaches in `steps` steps
-  from the vector of ones. That quotient is a lower bound whatever v is; what is returned
-  is lowered by a bound on the rounding of that one product and of the two lengths, so
-  that it holds for the exact quantities. It is 0 for a matrix of zeros.
+- The lower is the larger of two numbers. The first is `‖J v‖₂ / ‖v‖₂` for the vector the
+  power method reaches in `steps` steps **from the longest row**, the first of them. That
+  quotient is a lower bound whatever v is; what is returned is lowered by a bound on the
+  rounding of that one product and of the two lengths, so that it holds for the exact
+  quantities. The second is the length of the longest row or column, which is the image of
+  a unit vector under `Jᵀ` or J, lowered likewise. The bound is 0 only for a matrix of zeros.
+
+**Why the longest row.** Until 0.22.3 the power method started from the vector of ones,
+and every row whose entries sum to zero sends that vector to zero: for the matrix of two
+equal rows `(−a, 0, a, 0)` it returned a lower bound of 0 where `σ₁ = 2a`. The image of a
+row under J has that row's squared length as one of its entries, so a row that is not zero
+is never sent to zero, and the quotient from it is at least its length before any step.
+The quotient does not fall from one step to the next in exact arithmetic, so more steps
+do not lose that. **What the start does not give** is the largest singular value of a
+part of the matrix that the longest row has no entry in common with, directly or through
+other rows: for a matrix of two blocks the method stays in the block of the longest row,
+and the bound is that block's. It is a lower bound all the same.
 
 Thirty steps gave a pair within a factor of 2.2 on every matrix tested. A caller that
 needs a floor as a fraction of the largest singular value multiplies the fraction by
