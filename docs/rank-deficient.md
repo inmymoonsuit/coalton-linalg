@@ -90,7 +90,7 @@ from it.
 | Certified | The statement below is proved |
 | CertificateGapAboveFloor | The gap bound is not below the lower floor: a singular value beyond the kept count may reach it |
 | CertificateKeptNotAboveFloor | The kept rows were not proved above the upper floor, by a factorization accurate at that floor |
-| CertificateUnresolved | The proof's own error exceeds the upper floor: the floor is below what this method resolves |
+| CertificateUnresolved | Neither proof resolves the upper floor: the first's own error exceeds it, and the second's exceeds the square of the kept rows' smallest singular value |
 | CertificateBadFloor | A floor was not positive and finite, or the lower exceeded the upper |
 | CertificateNothingKept | No kept set stands, or its bounds do not |
 
@@ -158,6 +158,41 @@ So the bound proved is a lower bound and not an estimate: it can be a factor of 
 more at the top of the ladder, below the smallest singular value. A caller that keeps
 certifying one kept set pays for one factorization a call.
 
+**Where that proof cannot resolve the floor, a second is tried**, on the kept rows' Gram
+matrix `G = J_S J_Sᵀ`, whose smallest eigenvalue is the square of their smallest singular
+value. The first proof's error grows as the bound asked about falls: its pivots are of the
+size of the bound, and its backward bound is about a rounding of the matrix's size squared
+over the bound, so it resolves no bound much below the root of `(n + r) u` times the
+matrix's size, whatever the rows are. The second's error is fixed by the matrix. G less a
+shift c is factored in [Cholesky's arithmetic](cholesky-form.md); where that runs to
+completion, G has no eigenvalue below c less three allowances, and the bound proved is the
+root of that:
+
+- the factorization's: `γ(t+2)` times the squared Frobenius norm of the factor computed,
+  t the longest row of the factor;
+- the rounding of the shifted diagonal, a unit of the largest diagonal entry;
+- the rounding of forming G: `γ(c+2)` times the squared Frobenius norm of the kept rows,
+  c the longest row.
+
+The shift is the square of the bound tried plus an estimate of the three, so that what is
+proved is the bound tried or a little more, and the ladder is the same. It needs the
+square of the smallest kept singular value to exceed the allowances, which are about
+`(t + c) u` times the matrix's size squared: **a kept singular value down to about the root
+of that, where the first proof needs the floor itself to be that large**. On a consumer's
+matrix of 164 rows and 161 columns, with a kept singular value 6.3e-7 of the largest and a
+floor 31 times below it, the first proof resolved nothing and the second proves a bound a
+third of the singular value.
+
+- It is tried only after the first has returned without resolving; where the first
+  proves or refuses, nothing changes, and the bound proved is a rung of the ladder as it
+  was. A bound the second proves is not a rung: it is the root of a difference.
+- **Its storage is made at the first certificate that needs it** for a kept set: the
+  analysis of the Gram matrix and of its factor, under the handle's entry budget. That
+  call allocates; later calls on the same kept set do not. Where the budget does not hold
+  the analysis, the outcome is `CertificateUnresolved`, as before.
+- Kept rows that share a column with many others make G dense, which is why this is the
+  second proof and not the first.
+
 **A bound is proved only with room for the factorization's own error.** The matrix
 factored is shifted by more than the bound asked about, by at least the factorization's
 measured backward bound, so that kept rows whose smallest singular value equals a bound
@@ -175,8 +210,8 @@ a pivot of exactly zero and is made again with a margin written. A floor so far 
 the rows that its product with the matrix's power of two is not a number the format
 holds is the first of these as well. Two rows 4 × 10⁻⁸ apart have a smallest singular
 value near 2 × 10⁻⁸: asked for a floor of 10⁻⁶ the answer is the first, and for a floor of
-10⁻¹⁰, which is true of them, the second. The proof resolves about a ten-millionth of
-the matrix's size.
+10⁻¹⁰, which is true of them, the second: the first proof resolves a floor of about a
+ten-millionth of the matrix's size, and the second a singular value of about that.
 
 **The search's threshold and the floors are different numbers.** The search is run at a
 tolerance well inside the gap between the singular values that are kept and those that

@@ -81,6 +81,14 @@
     (change (arr:LispArray F64))
     (figures (arr:LispArray F64)))
 
+  (define-struct GramProof
+    "What the certificate's second proof works in, for one kept set: the kept rows' Gram matrix on its pattern, its factor, and the longest row of that factor."
+    (plan gram:GramPlan)
+    (symbolic ldlt:Symbolic)
+    (product (arr:LispArray F64))
+    (reach UFix)
+    (figures (arr:LispArray F64)))
+
   (define-struct KeptStorage
     "Owns the search, a copy of the pattern by rows, the kept vectors, and what the certificate factors."
     (rows UFix)
@@ -124,7 +132,9 @@
     (row-magnitudes (arr:LispArray F64))
     (row-extras (arr:LispArray F64))
     (row-counts (arr:LispArray UFix))
-    (row-touched (arr:LispArray UFix)))
+    (row-touched (arr:LispArray UFix))
+    (kept-pattern (cell:Cell (Optional csc:Matrix)))
+    (gram-proof (cell:Cell (Optional GramProof))))
 
   (repr :transparent)
   (define-type KeptRows
@@ -255,7 +265,8 @@
                   (arr:make m (the UFix 0)) (arr:make m (the UFix 0)) (cell:new (arr:make 0 (the UFix 0)))
                   (arr:make m -1.0d0) (arr:make 3 (the UFix 0))
                   (arr:make m -1.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0)
-                  (arr:make m (the UFix 0)) (arr:make m (the UFix 0)))))
+                  (arr:make m (the UFix 0)) (arr:make m (the UFix 0))
+                  (cell:new None) (cell:new None))))
 
   (declare analyze (csc:Matrix -> KeptRows))
   (define (analyze matrix)
@@ -591,6 +602,9 @@
                      (ldlt:Pattern (+ n r) (aug:column-pointers plan) (aug:row-indices plan)) n (.limit s)))
     (cell:write! (.kept-positions s) positions)
     (cell:write! (.kept-values s) (arr:make kept-entries 0.0d0))
+    ;; The second proof's storage is of this kept set and is made only if a certificate needs it.
+    (cell:write! (.kept-pattern s) (Some pattern))
+    (cell:write! (.gram-proof s) None)
     (cell:write! (.augmented s) (arr:make (aug:entry-count plan) 0.0d0))
     (cell:write! (.plan s) (Some plan))
     (cell:write! (.symbolic s) (Some symbolic))
@@ -926,6 +940,111 @@
             (values))))))
     (cell:read outcome))
 
+  (declare gram-proof! (KeptStorage -> Optional GramProof))
+  (define (gram-proof! s)
+    "The second proof's storage for the standing kept set, made at the first call that needs it: the analysis of the kept rows' Gram matrix and of its factor, under the handle's entry budget. None where the budget does not hold them, and where no kept set stands."
+    (match (cell:read (.gram-proof s))
+      ((Some held) (Some held))
+      ((None)
+       (match (cell:read (.kept-pattern s))
+         ((None) None)
+         ((Some pattern)
+          (let made =
+            (catch
+                (progn
+                  (let plan = (gram:analyze-aat-with-limit pattern (.limit s)))
+                  (let r = (csc:row-count pattern))
+                  (let symbolic = (ldlt:analyze-with-limit
+                                   (ldlt:Pattern r (gram:column-pointers plan) (gram:row-indices plan))
+                                   (.limit s)))
+                  ;; The longest row of the factor, to the left of its diagonal: the count the
+                  ;; factorization's rounding is bounded with.
+                  (let rows = (ldlt:factor-rows (ldlt:symbolic-factor symbolic)))
+                  (let counts = (arr:make r (the UFix 0)))
+                  (let reach = (cell:new (the UFix 0)))
+                  (for ((q 0 (+ q 1))) :while (< q (arr:length rows))
+                    (let i = (arr:aref rows q))
+                    (arr:set! counts i (+ (arr:aref counts i) 1))
+                    (when (> (arr:aref counts i) (cell:read reach)) (cell:write! reach (arr:aref counts i))))
+                  (Some (GramProof plan symbolic (arr:make (gram:entry-count plan) 0.0d0) (cell:read reach)
+                                   (arr:make 4 0.0d0))))
+              (_ None)))
+          (cell:write! (.gram-proof s) made)
+          made)))))
+
+  (declare gram-prepare! (KeptStorage * GramProof -> Boolean))
+  (define (gram-prepare! s proof)
+    "Form the kept rows' Gram matrix from the kept values held, divided, and leave in the proof's figures what every trial uses: [1] an upper estimate of all the allowances, which a trial adds to the square of its bound for its shift; [2] the allowances that do not depend on the factor; [3] the largest diagonal entry. False when a sum is not finite."
+    (let values = (cell:read (.kept-values s)))
+    (let product = (.product proof))
+    (let figures = (.figures proof))
+    (gram:refill! (.plan proof) values product)
+    (let diagonals = (gram:column-pointers (.plan proof)))
+    (let r = (- (arr:length diagonals) 1))
+    (let trace = (cell:new 0.0d0))
+    (let largest = (cell:new 0.0d0))
+    (for ((k 0 (+ k 1))) :while (< k r)
+      (let own = (arr:aref product (arr:aref diagonals k)))
+      (cell:write! trace (+ (cell:read trace) own))
+      (when (> own (cell:read largest)) (cell:write! largest own)))
+    (let squares = (cell:new 0.0d0))
+    (for ((q 0 (+ q 1))) :while (< q (arr:length values))
+      (cell:write! squares (+ (cell:read squares) (* (arr:aref values q) (arr:aref values q)))))
+    (let order = (fp:count->float r))
+    (let entries = (fp:count->float (arr:length values)))
+    (let longest-row = (match (cell:read (.step s))
+                         ((Some ws) (arr:aref (.longest ws) 0))
+                         ((None) (.columns s))))
+    ;; Forming the product. Each entry is a sum of at most a row's count of rounded products,
+    ;; within gamma of the sum of their magnitudes; the matrix of those sums has 2-norm at most
+    ;; the squared Frobenius norm of the kept rows, summed upward here. A product that
+    ;; underflows adds at most the smallest positive number, an entry of the matrix at a time.
+    (let frobenius = (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ entries 2.0d0)))
+                        (+ (cell:read squares) (* entries fp:least-positive))))
+    (let forming = (+ (* (rounding (+ longest-row 2)) frobenius)
+                      (* (* order (fp:count->float (+ longest-row 2))) fp:least-positive)))
+    ;; What the factorization's own underflow can add, entry by entry, as a norm.
+    (let reach = (fp:count->float (+ (.reach proof) 3)))
+    (let underflow = (* (* 4.0d0 (* order reach)) fp:least-positive))
+    (let fixed = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff)) (+ forming underflow)))
+    ;; The factor's squared Frobenius norm is at most the trace of what it is the factor of,
+    ;; over 1 - gamma: the trace of the product stands in for it before any factor is made.
+    (let estimate = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff))
+                       (+ (+ fixed (* 1.01d0 (* (rounding (+ (.reach proof) 2))
+                                                (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ order 2.0d0))) (cell:read trace)))))
+                          (* (* 8.0d0 fp:unit-roundoff) (cell:read largest)))))
+    (arr:set! figures 0 0.0d0)
+    (arr:set! figures 1 estimate)
+    (arr:set! figures 2 fixed)
+    (arr:set! figures 3 (cell:read largest))
+    (and (finite? estimate) (finite? fixed)))
+
+  (declare gram-floor! (GramProof * F64 -> Void))
+  (define (gram-floor! proof bound)
+    "Ask the Cholesky proof that every singular value of the kept rows, divided, exceeds bound, and write into the proof's figures[0] the bound it proves, or 0. The Gram matrix G as formed, less a shift c, is factored in Cholesky's arithmetic. Where that runs to completion, G - c I plus a matrix of norm at most the allowances is a product L L^T, so the exact Gram matrix has no eigenvalue below c less the allowances: the factorization's, gamma(t + 2) times the squared Frobenius norm of the factor computed, t the longest row of the factor; the rounding of the shifted diagonal; and those of forming G. The shift is the bound squared plus an estimate of the allowances, so that what is proved is the bound or a little more. See docs/rank-deficient.md."
+    (let figures = (.figures proof))
+    (arr:set! figures 0 0.0d0)
+    (let shift = (* (+ 1.0d0 (* 4.0d0 fp:unit-roundoff)) (+ (* bound bound) (arr:aref figures 1))))
+    (when (and (finite? shift) (== (ldlt:factor-cholesky! (.symbolic proof) (.product proof) shift) ldlt:FactorSuccess))
+      (let factor = (ldlt:symbolic-factor (.symbolic proof)))
+      (let diagonal = (ldlt:factor-diagonal factor))
+      (let below = (ldlt:factor-values factor))
+      (let squares = (cell:new 0.0d0))
+      (for ((k 0 (+ k 1))) :while (< k (arr:length diagonal))
+        (cell:write! squares (+ (cell:read squares) (* (arr:aref diagonal k) (arr:aref diagonal k)))))
+      (for ((q 0 (+ q 1))) :while (< q (arr:length below))
+        (cell:write! squares (+ (cell:read squares) (* (arr:aref below q) (arr:aref below q)))))
+      (let count = (fp:count->float (+ (arr:length diagonal) (arr:length below))))
+      (let frobenius = (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ count 2.0d0)))
+                          (+ (cell:read squares) (* count fp:least-positive))))
+      ;; The shifted diagonal is rounded once an entry: half a unit of the larger of the two.
+      (let rounded = (* (* 2.0d0 fp:unit-roundoff) (+ (arr:aref figures 3) shift)))
+      (let allowance = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff))
+                          (+ (+ (* (rounding (+ (.reach proof) 2)) frobenius) rounded) (arr:aref figures 2))))
+      (let proved = (* (- 1.0d0 (* 4.0d0 fp:unit-roundoff)) (- shift allowance)))
+      (when (and (finite? allowance) (> proved 0.0d0))
+        (arr:set! figures 0 (* (- 1.0d0 (* 4.0d0 fp:unit-roundoff)) (math:sqrt proved))))))
+
   (declare certify! (KeptRows * F64 * F64 -> CertificateStatus))
   (define (certify! kept lower-floor upper-floor)
     "Ask that no singular value of the matrix the bounds were last proved for lie between two floors, in its own units: the gap bound below the lower, and every singular value of the kept rows above the upper, the second proved by the inertia of their augmented matrix. The bound proved on the kept rows is as large as a short ladder of trials finds and is read by proved-lower-bound. See docs/rank-deficient.md."
@@ -969,6 +1088,24 @@
     (when (== (cell:read proved) 0.0d0)
       (cell:write! verdict (try-floor! s plan symbolic target))
       (when (== (cell:read verdict) 0) (cell:write! proved target)))
+    ;; Where that proof's own error is too large at the floor, the second: Cholesky on the
+    ;; kept rows' Gram matrix, whose error does not grow as the bound asked for falls. The same
+    ;; ladder, and what a rung proves is taken only where it is not below the floor.
+    (when (and (== (cell:read proved) 0.0d0) (== (cell:read verdict) 2))
+      (match (gram-proof! s)
+        ((None) (values))
+        ((Some proof)
+         (when (gram-prepare! s proof)
+           (let rung = (cell:new (if (> remembered target) remembered 0.125d0)))
+           (for () :while (and (== (cell:read proved) 0.0d0) (> (cell:read rung) target))
+             (gram-floor! proof (cell:read rung))
+             (cond
+               ((>= (arr:aref (.figures proof) 0) target) (cell:write! proved (arr:aref (.figures proof) 0)))
+               (True (cell:write! rung (* 0.25d0 (cell:read rung))))))
+           (when (== (cell:read proved) 0.0d0)
+             (gram-floor! proof target)
+             (when (>= (arr:aref (.figures proof) 0) target)
+               (cell:write! proved (arr:aref (.figures proof) 0))))))))
     (cond
       ((> (cell:read proved) 0.0d0)
        (arr:set! (.scale s) 4 (cell:read proved))

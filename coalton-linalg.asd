@@ -1,6 +1,6 @@
 (asdf:defsystem "coalton-linalg"
   :description "A general-purpose numerical linear algebra library in Coalton: sparse and dense factorizations, least squares, eigenvalues and singular values, and iterative methods on an operator the caller applies."
-  :version "0.23.0"
+  :version "0.23.1"
   :license "MIT"
   :defsystem-depends-on ("coalton-asdf")
   :depends-on ("coalton")
@@ -59,7 +59,7 @@
                              (:ct-file "cg-callers") (:file "cg")
                              (:ct-file "lsqr-callers") (:file "lsqr")
                              (:ct-file "damped-callers") (:file "damped")
-                             (:ct-file "rank-deficient-callers") (:file "rank-deficient")
+                             (:ct-file "rank-deficient-callers") (:static-file "kept-floor-case.sexp") (:file "rank-deficient")
                              (:file "aliasing") (:file "scale-sweep") (:file "packages")
                              (:file "suite"))))
   :perform (asdf:test-op (operation system)

@@ -2,6 +2,22 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.23.1 — 2026-11-30
+
+`coalton-linalg/sparse/rank-deficient`. [Record](docs/batch23.md).
+
+- **`certify!` proves kept rows above a floor that it returned `CertificateUnresolved`
+  for.** Where its proof on the kept rows' augmented matrix cannot resolve the floor, a
+  second is tried, Cholesky on their Gram matrix with every rounding allowance taken off
+  the shift. On a consumer's matrix of 164 rows and 161 columns, whose smallest kept
+  singular value is 31 times the floor asked for, the outcome was `CertificateUnresolved`
+  and is `Certified`. The statement certified is what it was. Where the first proof
+  proves or refuses, nothing changes.
+- A bound the second proof makes is not a rung of the ladder: `proved-lower-bound` there
+  is the root of a difference, a little above a rung.
+- The first certificate that needs the second proof, for a kept set, allocates its
+  storage, under the handle's entry budget; later ones on that kept set do not.
+
 ## 0.23.0 — 2026-11-29
 
 `coalton-linalg/sparse/rank-deficient`. [Record](docs/batch22.md).

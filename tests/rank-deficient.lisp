@@ -1988,6 +1988,129 @@ the bound from the norms alone was three and a half times what its use allowed."
     (assert (>= measured-cases 12) () "The premise: the measured bound stands in ~D cases of ~D." measured-cases cases)
     (format t "STEP-MEASURED-PASS cases=~D measured=~D loosest-measured-bound-over-distance=~,1E~%" cases measured-cases loosest)))
 
+(defun rd-kept-gram-less (a kept m n bound)
+  "The kept rows' Gram matrix less the square of a bound on its diagonal, exactly."
+  (let* ((rows (coerce (rd-kept-rows kept m) 'vector)) (r (length rows)) (square (expt (rational bound) 2)))
+    (build-matrix r (lambda (p q)
+                      (- (loop :for j :below n :sum (* (aref a (aref rows p) j) (aref a (aref rows q) j)))
+                         (if (= p q) square 0))))))
+
+(defun rd-proved-holds-p (a kept m n)
+  "Whether every singular value of the kept rows exceeds the bound the standing certificate proved, exactly: their
+Gram matrix less the bound's square has no eigenvalue that is not positive."
+  (multiple-value-bind (positive negative zero) (exact-inertia (rd-kept-gram-less a kept m n (rd:proved-lower-bound kept)))
+    (declare (ignore positive))
+    (and (= 0 negative) (= 0 zero))))
+
+(defun rd-shown-positive-definite-p (matrix)
+  "Whether a symmetric matrix of rationals is shown positive definite, exactly, at the cost of integer products and
+no elimination in rationals: for any square X, the matrix is positive definite when X M X^T is, and X M X^T is when
+each diagonal entry exceeds the magnitudes of the others in its row. X is the inverse of a Cholesky factor computed
+in doubles, rounded to integers over 2^40, so that X M X^T is near the identity; M and X M X^T are then formed in
+integers. A false answer says only that this X did not show it."
+  (let* ((n (array-dimension matrix 0))
+         (denominator (let ((d 1)) (dotimes (p n d) (dotimes (q n) (setf d (lcm d (denominator (aref matrix p q))))))))
+         (whole (build-matrix n (lambda (p q) (* denominator (aref matrix p q)))))
+         (f (make-array (list n n) :element-type 'double-float))
+         (x (make-array (list n n) :element-type 'double-float :initial-element 0d0)))
+    (dotimes (p n) (dotimes (q n) (setf (aref f p q) (float (aref matrix p q) 1d0))))
+    ;; Cholesky in doubles, in place, lower triangle.
+    (dotimes (k n)
+      (let ((pivot (- (aref f k k) (loop :for j :below k :sum (expt (aref f k j) 2)))))
+        (unless (> pivot 0d0) (return-from rd-shown-positive-definite-p nil))
+        (setf (aref f k k) (sqrt pivot))
+        (loop :for i :from (1+ k) :below n
+              :do (setf (aref f i k) (/ (- (aref f i k) (loop :for j :below k :sum (* (aref f i j) (aref f k j)))) (aref f k k))))))
+    ;; Its inverse, a column at a time.
+    (dotimes (c n)
+      (loop :for i :from c :below n
+            :do (setf (aref x i c)
+                      (/ (- (if (= i c) 1d0 0d0) (loop :for j :from c :below i :sum (* (aref f i j) (aref x j c)))) (aref f i i)))))
+    (let* ((xi (build-matrix n (lambda (p q) (round (* (aref x p q) (expt 2d0 40))))))
+           (xm (build-matrix n (lambda (p q) (loop :for s :to p :sum (* (aref xi p s) (aref whole s q)))))))
+      (dotimes (p n t)
+        (let ((own 0) (others 0))
+          (dotimes (q n)
+            (let ((entry (loop :for s :to q :sum (* (aref xm p s) (aref xi q s)))))
+              (if (= p q) (setf own entry) (incf others (abs entry)))))
+          (unless (> own others) (return nil)))))))
+
+(defun rd-rung-ratio (proved scale)
+  "The bound proved over the ladder's rung at or just below it, the rungs being an eighth of the scale over powers of
+four: 1 where the bound is a rung itself, as the first proof's is, and a little more where the second proof made it."
+  (let ((rung (* 0.125d0 scale)))
+    (loop :while (> rung proved) :do (setf rung (* 0.25d0 rung)))
+    (/ proved rung)))
+
+(defun rd-reach-entries (size s)
+  "A matrix of SIZE unit rows and a block of three whose singular values are s, 2 s and 4 s exactly as rationals of
+the doubles written: s times the matrix of rows (2, 1, 0), (1, 3, 1), (0, 1, 2), whose eigenvalues are 1, 2 and 4."
+  (append (loop :for i :below size :collect (list i i 1))
+          (loop :for (p q v) :in '((0 0 2) (0 1 1) (1 0 1) (1 1 3) (1 2 1) (2 1 1) (2 2 2))
+                :collect (list (+ size p) (+ size q) (* v s)))))
+
+(defun run-certify-reach-tests ()
+  "The certificate's second proof, on the kept rows' Gram matrix, where the first cannot resolve the floor. A
+consumer's matrix of 164 rows and 161 columns whose smallest kept singular value is 3.4e-7, 31 times the floor
+asked for: 0.23.0 returned CertificateUnresolved. And a family built to sit between the two proofs' reaches, some
+of it at and just above a rung of the ladder, where a shift first stops succeeding. Every bound proved is held exactly."
+  ;; The consumer's matrix.
+  (let* ((case (with-open-file (stream (asdf:system-relative-pathname "coalton-linalg" "tests/kept-floor-case.sexp"))
+                 (let ((*read-eval* nil)) (read stream))))
+         (m (getf case :rows)) (n (getf case :columns)) (entries (getf case :entries))
+         (matrix (csc-from-entries m n entries)) (a (dr-dense m n entries)) (kept (rd:analyze matrix))
+         (residual (coerce (getf case :residual) '(simple-array double-float (*))))
+         (bounds (zeros 2)) (out (zeros n)))
+    (assert (and (= 164 m) (= 161 n) (= 743 (length entries)) (= 164 (length residual))))
+    (assert (= 0 (rd-caller:bounds-code matrix 30 (zeros n) (zeros m) bounds)))
+    (assert (= 0 (rd-caller:find-code kept matrix (* 1d-6 (aref bounds 1)) 1d-12)))
+    (assert (= 161 (rd:kept-count kept)) () "The consumer's matrix: ~D rows kept." (rd:kept-count kept))
+    (let ((floor (* 2d-8 (aref bounds 1))))
+      (assert (= 0 (rd-caller:certify-code kept (* 2d-8 (aref bounds 0)) floor)) ()
+              "The consumer's matrix is not certified at a floor of ~E: the outcome is ~D." floor
+              (rd-caller:certify-code kept (* 2d-8 (aref bounds 0)) floor))
+      (let ((proved (rd:proved-lower-bound kept)))
+        (assert (>= proved floor) () "The bound proved, ~E, is below the floor ~E." proved floor)
+        ;; Exactly, by integer products: elimination in rationals takes four minutes at this order.
+        (assert (rd-shown-positive-definite-p (rd-kept-gram-less a kept m n proved)) ()
+                "The consumer's matrix: no kept singular value is shown to exceed ~E." proved)
+        ;; And the same check refuses a bound above the smallest kept singular value, 3.37e-7.
+        (assert (not (rd-shown-positive-definite-p (rd-kept-gram-less a kept m n 3.4d-7))) ()
+                "The check shows a bound of 3.4e-7, which is above a kept singular value.")
+        ;; The second proof made it: it is a rung plus what the estimate of the allowances overshoots, under one
+        ;; part in 160 here, and no rung itself. An allowance left out raises it beyond that.
+        (let ((ratio (rd-rung-ratio proved 0.25d0)))
+          (assert (< 1d0 ratio 1.006d0) () "The bound proved is ~E, ~F of the rung below it." proved ratio))))
+    ;; The step that the certificate was wanted for is taken.
+    (assert (= 0 (rd-caller:step-code kept residual out)) () "The consumer's step: ~D." (rd-caller:step-code kept residual out))
+    (assert (<= 0d0 (rd:step-bound kept) 1d-9) () "The consumer's step: a bound of ~E." (rd:step-bound kept))
+    ;; A floor above the smallest kept singular value, 3.37e-7, is not certified.
+    (dolist (floor '(4d-7 1d-6))
+      (assert (/= 0 (rd-caller:certify-code kept (* 0.99d0 floor) floor)) () "Certified at ~E, above a kept singular value." floor)))
+  ;; The family. Its smallest singular value is s; the floor is a tenth of it.
+  (let ((cases 0) (second-proof 0) (refused 0))
+    (dolist (size '(24 40))
+      (dolist (s (append (loop :for j :in '(0 6 13 20) :collect (* 0.125d0 (expt 0.25d0 9) (+ 1d0 (/ j 200d0))))
+                         (list 3d-7 1d-6 4d-6 2d-5 1d-4)))
+        (let* ((entries (rd-reach-entries size s)) (m (+ size 3)) (matrix (csc-from-entries m m entries))
+               (a (dr-dense m m entries)) (kept (rd:analyze matrix)))
+          (assert (= 0 (rd-caller:find-code kept matrix 1d-9 1d-12)))
+          (assert (= m (rd:kept-count kept)))
+          (let ((code (rd-caller:certify-code kept (* 0.1d0 s) (* 0.1d0 s))))
+            (incf cases)
+            (cond
+              ((= 0 code)
+               (assert (>= (rd:proved-lower-bound kept) (* 0.1d0 s)))
+               (assert (rd-proved-holds-p a kept m m) ()
+                       "~D rows, s = ~E: certified with a bound of ~E, which a kept singular value does not exceed." m s
+                       (rd:proved-lower-bound kept))
+               (when (> (rd-rung-ratio (rd:proved-lower-bound kept) 1d0) 1d0) (incf second-proof)))
+              (t (incf refused))))
+          ;; Twice the smallest singular value is never certified.
+          (assert (/= 0 (rd-caller:certify-code kept (* 2d0 s) (* 2d0 s))) () "~D rows, s = ~E: certified at twice s." m s))))
+    (assert (>= second-proof 8) () "The premise: the second proof made the bound in ~D of ~D cases." second-proof cases)
+    (format t "CERTIFY-REACH-PASS cases=~D by-the-second-proof=~D not-certified=~D~%" cases second-proof refused)))
+
 (defun run-rank-deficient-tests ()
   (run-rank-deficient-exact-tests)
   (run-rank-deficient-reprove-tests)
@@ -2004,5 +2127,6 @@ the bound from the norms alone was three and a half times what its use allowed."
   (run-support-distance-tests)
   (run-step-truncation-tests)
   (run-step-measured-tests)
+  (run-certify-reach-tests)
   (run-rank-deficient-encapsulation-tests)
   (format t "RANK-DEFICIENT-TESTS-PASS~%"))

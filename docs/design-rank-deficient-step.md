@@ -130,6 +130,19 @@ elsewhere agrees on which values are above the floor whenever its error is small
 the distance from its floor to γ and to τ, and this design proves nothing about that
 error.
 
+**Both proofs of (c) are used, since [Batch 23](batch23.md).** The step was built on the
+second alone, and a consumer then measured its limit: on a matrix of 161 columns whose
+smallest kept singular value is 6.3e-7 of its largest, no floor was resolved, down to one
+31 times below that value. The proof on the matrix itself factors a matrix whose pivots
+are the bound asked about, and its backward bound is a rounding of the matrix's size
+squared over that bound; so the bound it can resolve is about `((n + r) u)^½` times the
+matrix's size, and that is a limit on the *floor*, however far above the floor the rows
+are. The proof on the squared matrix has the same root in it, but as a limit on the
+*singular value*: it proves any bound below a singular value that clears it. The first
+is tried first because it costs nothing more than the solve's own analysis; where it
+does not resolve, the second is made. Its allowances are in
+[the contract](rank-deficient.md#what-is-proved).
+
 ## The step
 
     x = J_S⁺ ( C⁺ r ).
