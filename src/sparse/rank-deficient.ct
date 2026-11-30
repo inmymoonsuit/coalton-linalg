@@ -20,6 +20,8 @@
            #:multiplier-count #:multiplier-rows #:multiplier-values #:multiplier-start
            #:ReproveStatus #:Reproved #:ReproveNothingKept #:ReproveNonFinite
            #:reprove! #:residual-bound #:gap-bound
+           #:ExchangeStatus #:Exchanged #:ExchangeNothingKept #:ExchangeBadFactor #:ExchangeLimit
+           #:ExchangeNonFinite #:exchange-kept-rows! #:exchange-count #:exchange-limit
            #:largest-singular-bounds!
            #:CertificateStatus #:Certified #:CertificateGapAboveFloor #:CertificateKeptNotAboveFloor
            #:CertificateUnresolved #:CertificateBadFloor #:CertificateNothingKept
@@ -149,7 +151,8 @@
     (row-touched (arr:LispArray UFix))
     (kept-pattern (cell:Cell (Optional csc:Matrix)))
     (gram-proof (cell:Cell (Optional GramProof)))
-    (inverse-proof (cell:Cell (Optional InverseProof))))
+    (inverse-proof (cell:Cell (Optional InverseProof)))
+    (left (arr:LispArray UFix)))
 
   (repr :transparent)
   (define-type KeptRows
@@ -218,6 +221,21 @@
     ProofInverse
     "An inverse of the kept rows' triangle, and how near to orthonormal it makes them.")
 
+  (derive Eq)
+  (repr :enum)
+  (define-type ExchangeStatus
+    "Outcome of exchanging rows left out for kept rows."
+    Exchanged
+    "No entry of a kept vector exceeds the factor in magnitude. exchange-count exchanges were made; where that is not 0 the kept set, its vectors and their bounds are new, and no certificate stands."
+    ExchangeNothingKept
+    "No kept set stands, or its bounds do not; nothing changed."
+    ExchangeBadFactor
+    "The factor was not finite or was below 2; nothing changed."
+    ExchangeLimit
+    "exchange-limit exchanges were made and an entry still exceeds the factor. What stands is a kept set with its vectors and their bounds, and no certificate."
+    ExchangeNonFinite
+    "A vector or a bound was not finite; nothing stands.")
+
   (declare default-analysis-entry-limit UFix)
   (define default-analysis-entry-limit
     "Default budget of entries, 2^20, for each product and factor the handle analyzes."
@@ -233,7 +251,8 @@
   ;; when the bounds stand for the values held; [3] 1 when a certificate stands; [4] 1 when the
   ;; factor the symbolic analysis holds is the solve's, for the standing certificate; [5] 1 when a
   ;; step stands; [6] 1 when the supports stand classed; [7] which proof made the latest certificate's
-  ;; bound: 1 the inertia of the augmented matrix, 2 Cholesky on the Gram matrix, 3 the inverse.
+  ;; bound: 1 the inertia of the augmented matrix, 2 Cholesky on the Gram matrix, 3 the inverse;
+  ;; [8] the exchanges made since the search.
   ;;
   ;; The notes: [0] the vector and [1] the entry the latest classing could not decide, the row
   ;; count and 0 when there was none; [2] the dependent sets it found.
@@ -283,7 +302,7 @@
     (arr:set! scale 3 -1.0d0)
     (MkKeptRows
      (KeptStorage m n maximum-entries analysis column-starts row-indices row-starts row-columns row-positions
-                  (arr:make entry-total 0.0d0) scale (arr:make 8 (the UFix 0))
+                  (arr:make entry-total 0.0d0) scale (arr:make 9 (the UFix 0))
                   (arr:make m (the UFix 1)) (arr:make (+ m 1) (the UFix 0))
                   (cell:new (arr:make 0 (the UFix 0))) (cell:new (arr:make 0 0.0d0))
                   (arr:make m -1.0d0) (arr:make m 0.0d0)
@@ -295,7 +314,8 @@
                   (arr:make m -1.0d0) (arr:make 3 (the UFix 0))
                   (arr:make m -1.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0)
                   (arr:make m (the UFix 0)) (arr:make m (the UFix 0))
-                  (cell:new None) (cell:new None) (cell:new None))))
+                  (cell:new None) (cell:new None) (cell:new None)
+                  (arr:make m (the UFix 0)))))
 
   (declare analyze (csc:Matrix -> KeptRows))
   (define (analyze matrix)
@@ -331,8 +351,8 @@
 
   (declare left-out-rows (KeptRows -> arr:LispArray UFix))
   (define (left-out-rows kept)
-    "Borrowed view as long as the row count: its first left-out-count entries are the rows left out, in the order the search met them. A position in it is what the vector accessors and residual-bound take."
-    (rows:left-out-rows (.analysis (storage kept))))
+    "Borrowed view as long as the row count: its first left-out-count entries are the rows left out, in the order the search met them, an exchanged row at the position of the row it replaced. A position in it is what the vector accessors and residual-bound take."
+    (.left (storage kept)))
 
   (declare multiplier-start (KeptRows * UFix -> UFix))
   (define (multiplier-start kept position)
@@ -412,7 +432,7 @@
     ;; out itself, whose entry of the vector is 1.
     (for ((e from (+ e 1))) :while (<= e to)
       (let own = (== e to))
-      (let i = (if own (arr:aref (rows:left-out-rows (.analysis s)) position) (arr:aref vector-rows e)))
+      (let i = (if own (arr:aref (.left s) position) (arr:aref vector-rows e)))
       (let x = (if own 1.0d0 (arr:aref vector-values e)))
       (for ((q (arr:aref starts i) (+ q 1))) :while (< q (arr:aref starts (+ i 1)))
         (let j = (arr:aref columns q))
@@ -694,7 +714,12 @@
     (take-values! s matrix)
     (let m = (.rows s))
     (let d = (rows:left-out-count (.analysis s)))
-    (let left = (rows:left-out-rows (.analysis s)))
+    ;; The rows left out, copied: an exchange changes the copy and never the search's own.
+    (let found-left = (rows:left-out-rows (.analysis s)))
+    (let left = (.left s))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (arr:set! left i (arr:aref found-left i)))
+    (arr:set! st 8 0)
     (let flags = (.flags s))
     (for ((i 0 (+ i 1))) :while (< i m)
       (arr:set! flags i 1))
@@ -753,6 +778,137 @@
     (unless (prove-bounds! s) (return ReproveNonFinite))
     (arr:set! st 2 1)
     Reproved)
+
+  (declare exchange-limit (KeptRows -> UFix))
+  (define (exchange-limit kept)
+    "The most exchanges one call makes: 64 more than eight times the row count."
+    (+ 64 (* 8 (.rows (storage kept)))))
+
+  (declare exchange-kept-rows! (KeptRows * F64 -> ExchangeStatus))
+  (define (exchange-kept-rows! kept factor)
+    "For the standing kept set: while an entry of a kept vector exceeds factor in magnitude, exchange the largest such entry's kept row for the row left out whose vector holds it. The vector is divided by the entry, so that it is the new row's, and taken from every other vector that holds the row, so that each is again over kept rows alone; entries below the search's drop tolerance times a vector's largest are set to zero. The kept count does not change. Each exchange multiplies the volume the kept rows span by the entry, so the smallest singular value of the kept rows is raised where the search left it far below the matrix's. Then every bound is proved again for the vectors as they stand, and what the certificate factors is analyzed again. With no entry above the factor nothing changes at all. This call allocates. See docs/rank-deficient.md."
+    (let s = (storage kept))
+    (let st = (.state s))
+    (unless (and (== (arr:aref st 0) 1) (== (arr:aref st 2) 1)) (return ExchangeNothingKept))
+    (unless (and (finite? factor) (>= factor 2.0d0)) (return ExchangeBadFactor))
+    (let m = (.rows s))
+    (let d = (arr:aref st 1))
+    (let left = (.left s))
+    (let flags = (.flags s))
+    (let buffer = (.buffer s))
+    (let starts = (.vector-starts s))
+    (let fresh-starts = (.spare-starts s))
+    (let drop = (arr:aref (.scale s) 5))
+    (let limit = (exchange-limit kept))
+    (let made = (cell:new (the UFix 0)))
+    (let more = (cell:new True))
+    (let sound = (cell:new True))
+    (let at = (cell:new (the UFix 0)))
+    (let position = (cell:new (the UFix 0)))
+    (let filled = (cell:new (the UFix 0)))
+    (let wanted = (cell:new (the UFix 0)))
+    ;; [0] the largest entry of all the vectors; [1] the largest of the vector being written.
+    (let scratch = (arr:make 2 0.0d0))
+    (for () :while (and (cell:read more) (cell:read sound) (< (cell:read made) limit))
+      (let rows = (cell:read (.vector-rows s)))
+      (let values = (cell:read (.vector-values s)))
+      (arr:set! scratch 0 0.0d0)
+      (for ((p 0 (+ p 1))) :while (< p d)
+        (for ((e (arr:aref starts p) (+ e 1))) :while (< e (arr:aref starts (+ p 1)))
+          (when (> (abs (arr:aref values e)) (arr:aref scratch 0))
+            (arr:set! scratch 0 (abs (arr:aref values e)))
+            (cell:write! at e)
+            (cell:write! position p))))
+      (cond
+        ((not (> (arr:aref scratch 0) factor))
+         (cell:write! more False)
+         (values))
+        (True
+         (let p = (cell:read position))
+         (let k = (arr:aref rows (cell:read at)))
+         (let pivot = (arr:aref values (cell:read at)))
+         (let old = (arr:aref left p))
+         ;; From here the vectors held are not the ones the bounds were proved for, and what a
+         ;; certificate or a step was of is gone.
+         (arr:set! st 2 0)
+         (arr:set! st 3 0)
+         (withdraw-step! st)
+         (arr:set! (.scale s) 3 -1.0d0)
+         (arr:set! (.scale s) 4 0.0d0)
+         (cell:write! filled 0)
+         (arr:set! fresh-starts 0 0)
+         (for ((q 0 (+ q 1))) :while (< q d)
+           (for ((i 0 (+ i 1))) :while (< i m)
+             (arr:set! buffer i 0.0d0))
+           (cond
+             ((== q p)
+              ;; The vector over its entry at the row that leaves: 1 there, and the reciprocal
+              ;; at the row that comes in, whose entry was 1.
+              (for ((e (arr:aref starts p) (+ e 1))) :while (< e (arr:aref starts (+ p 1)))
+                (arr:set! buffer (arr:aref rows e) (/ (arr:aref values e) pivot)))
+              (arr:set! buffer old (/ 1.0d0 pivot))
+              (values))
+             (True
+              (for ((e (arr:aref starts q) (+ e 1))) :while (< e (arr:aref starts (+ q 1)))
+                (arr:set! buffer (arr:aref rows e) (arr:aref values e)))
+              ;; Another vector that holds the row that leaves has that multiple of the
+              ;; vector above taken from it.
+              (let ratio = (/ (arr:aref buffer k) pivot))
+              (unless (== ratio 0.0d0)
+                (for ((e (arr:aref starts p) (+ e 1))) :while (< e (arr:aref starts (+ p 1)))
+                  (let i = (arr:aref rows e))
+                  (arr:set! buffer i (- (arr:aref buffer i) (* ratio (arr:aref values e)))))
+                (arr:set! buffer old (- 0.0d0 ratio)))
+              (values)))
+           ;; The row that leaves is no kept row: its entry is the 1 of the first vector and
+           ;; nothing in the others.
+           (arr:set! buffer k 0.0d0)
+           (arr:set! scratch 1 0.0d0)
+           (for ((i 0 (+ i 1))) :while (< i m)
+             (let size = (abs (arr:aref buffer i)))
+             (unless (finite? size) (cell:write! sound False))
+             (when (> size (arr:aref scratch 1)) (arr:set! scratch 1 size)))
+           (let cutoff = (* drop (arr:aref scratch 1)))
+           (cell:write! wanted 0)
+           (for ((i 0 (+ i 1))) :while (< i m)
+             (when (and (/= (arr:aref buffer i) 0.0d0) (>= (abs (arr:aref buffer i)) cutoff))
+               (cell:write! wanted (+ (cell:read wanted) 1))))
+           (grow-vectors! (.spare-rows s) (.spare-values s) (cell:read filled) (+ (cell:read filled) (cell:read wanted)))
+           (let fresh-rows = (cell:read (.spare-rows s)))
+           (let fresh-values = (cell:read (.spare-values s)))
+           (for ((i 0 (+ i 1))) :while (< i m)
+             (when (and (/= (arr:aref buffer i) 0.0d0) (>= (abs (arr:aref buffer i)) cutoff))
+               (arr:set! fresh-rows (cell:read filled) i)
+               (arr:set! fresh-values (cell:read filled) (arr:aref buffer i))
+               (cell:write! filled (+ (cell:read filled) 1))))
+           (arr:set! fresh-starts (+ q 1) (cell:read filled)))
+         (arr:set! flags k 0)
+         (arr:set! flags old 1)
+         (arr:set! left p k)
+         (let spare-rows = (cell:read (.spare-rows s)))
+         (let spare-values = (cell:read (.spare-values s)))
+         (cell:write! (.spare-rows s) (cell:read (.vector-rows s)))
+         (cell:write! (.spare-values s) (cell:read (.vector-values s)))
+         (cell:write! (.vector-rows s) spare-rows)
+         (cell:write! (.vector-values s) spare-values)
+         (for ((q 0 (+ q 1))) :while (<= q d)
+           (arr:set! starts q (arr:aref fresh-starts q)))
+         (cell:write! made (+ (cell:read made) 1))
+         (values))))
+    (when (== (cell:read made) 0) (return Exchanged))
+    (arr:set! st 8 (+ (arr:aref st 8) (cell:read made)))
+    (unless (and (cell:read sound) (prove-bounds! s))
+      (arr:set! st 0 0)
+      (return ExchangeNonFinite))
+    (build-kept! s)
+    (arr:set! st 2 1)
+    (if (cell:read more) ExchangeLimit Exchanged))
+
+  (declare exchange-count (KeptRows -> UFix))
+  (define (exchange-count kept)
+    "Exchanges made on the standing kept set since its search; 0 when none stands."
+    (let st = (.state (storage kept)))
+    (if (== (arr:aref st 0) 1) (arr:aref st 8) 0))
 
   (declare residual-bound (KeptRows * UFix -> F64))
   (define (residual-bound kept position)
@@ -1527,7 +1683,7 @@
     (let r = (- m d))
     (let flags = (.flags s))
     (let numbers = (.numbers ws))
-    (let left = (rows:left-out-rows (.analysis s)))
+    (let left = (.left s))
     (let starts = (.vector-starts s))
     (let vector-rows = (cell:read (.vector-rows s)))
     (let vector-values = (cell:read (.vector-values s)))
@@ -1749,7 +1905,7 @@
         (arr:set! kept-sums k (arr:aref row-sums i))
         (arr:set! kept-magnitudes k (abs (arr:aref row-sums i)))
         (arr:set! kept-extras k (arr:aref row-extras i))))
-    (let left = (rows:left-out-rows (.analysis s)))
+    (let left = (.left s))
     (let vector-starts = (.vector-starts s))
     (let vector-rows = (cell:read (.vector-rows s)))
     (let vector-values = (cell:read (.vector-values s)))
@@ -1850,7 +2006,7 @@
     ;; at least halves, the candidate with the smallest kept.
     (let flags = (.flags s))
     (let numbers = (.numbers ws))
-    (let left = (rows:left-out-rows (.analysis s)))
+    (let left = (.left s))
     (let starts = (.vector-starts s))
     (let vector-rows = (cell:read (.vector-rows s)))
     (let vector-values = (cell:read (.vector-values s)))
@@ -2148,7 +2304,7 @@
     (let c = (- (arr:aref (.vector-starts s) (+ position 1)) from))
     (unless (and (> c 0) (<= c small-limit)) (return False))
     (let held = (cell:read (.vector-rows s)))
-    (let row = (arr:aref (rows:left-out-rows (.analysis s)) position))
+    (let row = (arr:aref (.left s) position))
     (let starts = (.row-starts s))
     (let columns = (.row-columns s))
     (let positions = (.row-positions s))
@@ -2334,7 +2490,7 @@
     (let reach = (* fraction share))
     ;; The vectors are written afresh into the spare arrays, a replaced one from its solve and
     ;; the others as they stand, and the arrays are then exchanged.
-    (let left = (rows:left-out-rows (.analysis s)))
+    (let left = (.left s))
     (let starts = (.vector-starts s))
     (let fresh-starts = (.spare-starts s))
     (let kept-list = (.kept-list ws))
@@ -2517,7 +2673,7 @@
     (let starts = (.vector-starts s))
     (let vector-rows = (cell:read (.vector-rows s)))
     (let vector-values = (cell:read (.vector-values s)))
-    (let left = (rows:left-out-rows (.analysis s)))
+    (let left = (.left s))
     (let bounds = (.bounds s))
     (let deltas = (.deltas s))
     (let tau = (arr:aref (.scale s) 4))

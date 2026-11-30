@@ -2,6 +2,23 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.25.0 — 2026-11-30
+
+`coalton-linalg/sparse/rank-deficient`. [Record](docs/batch25.md).
+
+- **New: `exchange-kept-rows!`**, with `ExchangeStatus`, `exchange-count` and
+  `exchange-limit`. Asked for after a search, it exchanges rows left out for kept rows
+  while an entry of a kept vector exceeds a factor of at least 2, and proves every bound
+  again. It raises the kept rows' smallest singular value where a search, which takes
+  rows in order, left it far below the matrix's. On a consumer's matrix two exchanges
+  take it from 2.70e-9 to 9.81e-8, and a certificate that was refused at the consumer's
+  floor is issued.
+- **No search changes.** `find-kept-rows!` returns what it returned, bit for bit, and a
+  search after an exchange is the search's own set again. An exchange with no entry
+  above its factor changes nothing.
+- `left-out-rows` returns the handle's own array where it returned the search's; the
+  contents are the same until an exchange.
+
 ## 0.24.0 — 2026-11-30
 
 `coalton-linalg/sparse/rank-deficient`. [Record](docs/batch24.md).

@@ -162,6 +162,19 @@ For eigenvalues and singular values, built and [planned](design-sparse-eigenvalu
   Algebraic Eigenvalue Problems: A Practical Guide*, SIAM, 2000:
   [the online edition](https://www.cs.ucdavis.edu/~bai/ET/contents.html).
 
+## Batch 25: exchanging rows
+
+The exchange follows from one identity, derived here: the vector of a row left out
+gives the row as a combination of the kept rows, and by Cramer's rule its coefficient at
+a kept row is the ratio of two volumes, with and without the exchange. Exchanging while
+a coefficient exceeds a factor, and the bound it leaves on the kept rows' smallest
+singular value, is the idea of strong rank-revealing factorizations (Gu and Eisenstat,
+*Efficient algorithms for computing a strong rank-revealing QR factorization*, SIAM J.
+Sci. Comput. 17, 1996), known here as a published result and not opened for this work.
+No implementation or listing was consulted. The update of the other vectors is
+elimination of one row from each, and nothing proved rests on it: the bounds are proved
+again afterwards by the routine a search uses.
+
 ## Batch 24: the certificate's third proof
 
 The two inequalities the proof rests on are elementary and were derived here: that the

@@ -278,6 +278,11 @@ A search withdraws the earlier set and its bounds. After the analysis only
 | `multiplier-start`, `multiplier-count` | KeptRows * UFix -> UFix; where the kept vector at a position starts, and how many entries it holds at kept rows |
 | `multiplier-rows` | KeptRows -> I; borrowed, the kept row of each entry of every kept vector |
 | `multiplier-values` | KeptRows -> V; borrowed, the vector's value at each of those rows |
+| `ExchangeStatus` | Outcome type of exchange-kept-rows! |
+| `Exchanged`, `ExchangeNothingKept`, `ExchangeBadFactor`, `ExchangeLimit`, `ExchangeNonFinite` | ExchangeStatus values |
+| `exchange-kept-rows!` | KeptRows * F64 -> ExchangeStatus; a factor of at least 2 |
+| `exchange-count` | KeptRows -> UFix; exchanges the standing set has had since its search |
+| `exchange-limit` | KeptRows -> UFix; the most exchanges one call makes |
 | `ReproveStatus` | Outcome type of reprove! |
 | `Reproved`, `ReproveNothingKept`, `ReproveNonFinite` | ReproveStatus values |
 | `reprove!` | KeptRows * coalton-linalg/sparse/csc:Matrix -> ReproveStatus; every kept vector's bound for other values of the pattern |

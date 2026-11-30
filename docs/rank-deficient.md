@@ -33,6 +33,12 @@ from it.
   entry at a kept row is set to zero, and the bound is proved for the vector as kept. **This is the
   expensive call**, a millisecond or so a row left out, and it allocates. It is made
   once for a kept set that will serve many matrices.
+- `exchange-kept-rows!(kept, factor) -> ExchangeStatus`: **asked for, never done by a
+  search.** While an entry of a kept vector exceeds `factor`, at least 2, in magnitude,
+  the kept row it stands at is exchanged for the row left out whose vector holds it.
+  [Exchanging rows](#exchanging-rows) says what that buys. `exchange-count(kept)` is how
+  many exchanges the standing set has had since its search, and `exchange-limit(kept)`
+  the most one call makes.
 - `reprove!(kept, matrix) -> ReproveStatus`: for a matrix of the same pattern with other
   values, every kept vector's bound proved again against them. Nothing is searched, no
   vector changes, nothing is allocated. Another pattern or shape raises the typed error
@@ -81,6 +87,14 @@ from it.
 | FindBadThreshold | The search's `RowsBadThreshold`; nothing stands |
 | FindBadDrop | The drop tolerance was not above 0 and below 1; nothing stands |
 | FindVectorRefused | The vector of a row left out could not be computed; nothing stands |
+
+| ExchangeStatus | Meaning |
+| --- | --- |
+| Exchanged | No entry of a kept vector exceeds the factor. `exchange-count` says how many exchanges it took; where it took none, nothing changed, and a certificate that stood still stands |
+| ExchangeNothingKept | No kept set stands, or its bounds do not; nothing changed |
+| ExchangeBadFactor | The factor was not finite or was below 2; nothing changed |
+| ExchangeLimit | `exchange-limit` exchanges were made and an entry still exceeds the factor. What stands is a kept set with its vectors and their bounds |
+| ExchangeNonFinite | A vector or a bound was not finite; nothing stands |
 
 | ReproveStatus | Meaning |
 | --- | --- |
@@ -288,6 +302,62 @@ the smallest positive number, 2^-1074, is added to it, and one whose exact value
 below what the format holds comes back as 2^-1074. A lower bound, `proved-lower-bound`
 and the first number of `largest-singular-bounds!`, has 2^-1074 taken from it there, not
 below zero.
+
+## Exchanging rows
+
+The search takes rows in order and leaves out a row that is near the span of the rows
+before it. That makes a kept set, and says nothing of how well conditioned it is: where a
+short row comes first and a long row that is nearly a multiple of it comes later, the
+short one is kept. **The kept rows' smallest singular value can then be far below the
+matrix's own**, and a certificate at a floor between the two is rightly refused. A
+consumer measured it: 161 kept rows with a smallest singular value of 2.70e-9, in a
+matrix whose 161st is 9.89e-8.
+
+The vectors say where. The vector of a row left out gives that row from the kept rows,
+and an entry of magnitude a at kept row k means: put the row left out in and take row k
+out, and the volume the kept rows span is multiplied by a. `exchange-kept-rows!` does
+that for the largest entry of all the vectors, while it exceeds the factor:
+
+- the vector is divided by the entry, which makes it the vector of row k, with the
+  reciprocal at the row that came in;
+- every other vector that holds row k has its multiple of that vector taken from it, so
+  that it is over kept rows alone again;
+- entries below the search's drop tolerance times a vector's largest are set to zero, as
+  the search does;
+
+and when no entry exceeds the factor, **every bound is proved again for the vectors as
+they stand**, as after a search, and what the certificate factors is analyzed again. So
+nothing rests on the arithmetic of the exchange: a vector it made badly has a large
+bound, and the gap bound says so.
+
+- **The kept count does not change**, and neither does anything the search itself
+  returns: a search after an exchange is the search's own set again.
+- **It ends.** Each exchange multiplies the volume by more than the factor, and the
+  volume of any choice of rows is bounded. `exchange-limit`, 64 more than eight times
+  the row count, is there for vectors cut so hard that the arithmetic is not what the
+  argument assumes; `ExchangeLimit` then leaves a kept set that is valid and proved.
+- **When it ends, no entry exceeds the factor f**, and that bounds how far the kept rows
+  can be below the matrix. The rows left out are the vectors' combinations of the r kept
+  rows, to within the gap bound; so with d rows left out, the matrix's r-th singular
+  value is at most `(1 + f² r d)^½` times the kept rows' smallest, plus the gap bound.
+  Before an exchange the same holds with the largest entry for f, which the search does
+  not bound.
+- With no entry above the factor it changes nothing at all: not the vectors' arrays,
+  not a standing certificate.
+- After an exchange no certificate and no step stand; `reprove!`, `refresh!`,
+  `certify!`, `step!` and `class-supports!` work on the exchanged set as on a searched
+  one. `left-out-rows` holds the exchanged rows at the positions of the rows they
+  replaced.
+- **Which rows are left out changes, and with it what `dependent-sets` reports.** A
+  caller that reads the rows left out as its redundant rows, in the search's order,
+  keeps a handle that was not exchanged for that.
+- It allocates, and costs about what the search's own analysis of the kept rows costs.
+
+On the consumer's matrix a factor of 2 makes two exchanges, rows 37 and 109 for rows 163
+and 36: the entries were 24,437 and 2.0000006. The kept rows' smallest singular value
+goes from 2.70e-9 to 9.81e-8, the certificate at the consumer's floor of 2.05e-8 from
+`CertificateUnresolved` to `Certified` with a bound of 9.78e-8, and the step's bound from
+1.7e-2 to 4.9e-11.
 
 ## Refreshing the kept vectors
 

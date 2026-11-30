@@ -2283,6 +2283,183 @@ proved is replayed exactly, and held by exact inertia where the order allows it.
     (format t "CERTIFY-INVERSE-PASS cases=~D by-the-first-proof=~D by-the-second=~D by-the-third=~D material=~D unresolved=~D~%"
             cases by-first by-second by-third material unresolved)))
 
+(defun rd-largest-entry (kept)
+  "The largest magnitude among the entries of every kept vector at kept rows."
+  (let ((largest 0d0) (values (rd:multiplier-values kept)))
+    (dotimes (p (rd:left-out-count kept) largest)
+      (let ((start (rd:multiplier-start kept p)))
+        (dotimes (e (rd:multiplier-count kept p))
+          (setf largest (max largest (abs (aref values (+ start e))))))))))
+
+(defun rd-left-out (kept)
+  (coerce (subseq (rd:left-out-rows kept) 0 (rd:left-out-count kept)) 'list))
+
+(defun rd-vectors-copy (kept)
+  "Every kept vector's rows and values as lists, with the rows left out and the bounds: what a search leaves."
+  (list (rd-left-out kept)
+        (loop :for p :below (rd:left-out-count kept)
+              :collect (let ((start (rd:multiplier-start kept p)) (count (rd:multiplier-count kept p)))
+                         (list (coerce (subseq (rd:multiplier-rows kept) start (+ start count)) 'list)
+                               (coerce (subseq (rd:multiplier-values kept) start (+ start count)) 'list)
+                               (rd:residual-bound kept p))))
+        (rd:gap-bound kept)))
+
+(defun run-exchange-tests ()
+  "Rows left out exchanged for kept rows while a vector's entry exceeds a factor. The search takes rows in order
+and can keep a short row where a long one it is nearly a multiple of comes later; the exchange puts the long one in.
+Every bound after it is held against exact arithmetic, as a search's are, and with no entry above the factor nothing
+changes at all. A consumer's matrix whose kept rows had a smallest singular value 37 times below the matrix's is
+certified at the consumer's floor after two exchanges, and not before."
+  ;; One exchange. Row 2 is a thousand of row 1, and the search keeps row 1.
+  (let* ((entries '((0 0 1) (1 1 1d-3) (2 1 1))) (matrix (csc-from-entries 3 2 entries)) (a (dr-dense 3 2 entries))
+         (kept (rd:analyze matrix)))
+    ;; No kept set.
+    (assert (= 1 (rd-caller:exchange-code kept 2d0)))
+    (assert (= 0 (rd:exchange-count kept)))
+    (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
+    (assert (and (equal '(2) (rd-left-out kept)) (< (abs (- 1000d0 (rd-largest-entry kept))) 1d-9))
+            () "The premise: rows ~S left out, the largest entry ~S." (rd-left-out kept) (rd-largest-entry kept))
+    ;; The kept rows' smallest singular value is 0.001: a floor of a half is not certified.
+    (assert (/= 0 (rd-caller:certify-code kept 0.5d0 0.5d0)))
+    (assert (= 0 (rd-caller:certify-code kept 1d-4 1d-4)))
+    ;; A factor that is no factor changes nothing, and neither does one that nothing exceeds.
+    (let ((before (rd-vectors-copy kept)) (rows (rd:multiplier-rows kept)) (proved (rd:proved-lower-bound kept)))
+      (dolist (factor (list 1.99d0 0d0 -4d0 sb-ext:double-float-positive-infinity (not-a-number)))
+        (assert (= 2 (rd-caller:exchange-code kept factor)) () "A factor of ~S: ~D." factor (rd-caller:exchange-code kept factor)))
+      (dolist (factor '(1000d0 1d300))
+        (assert (= 0 (rd-caller:exchange-code kept factor))))
+      (assert (and (equal before (rd-vectors-copy kept)) (eq rows (rd:multiplier-rows kept)) (rd:certified? kept)
+                   (= proved (rd:proved-lower-bound kept)) (= 0 (rd:exchange-count kept)))
+              () "An exchange that exchanged nothing changed something."))
+    (assert (= 0 (rd-caller:exchange-code kept 2d0)))
+    (assert (and (= 1 (rd:exchange-count kept)) (equal '(1) (rd-left-out kept)) (= 2 (rd:kept-count kept))
+                 (not (rd:certified? kept)) (= -1d0 (rd:proved-lower-bound kept)))
+            () "After the exchange: ~D made, rows ~S left out." (rd:exchange-count kept) (rd-left-out kept))
+    ;; Row 1 is a thousandth of row 2.
+    (assert (and (= 1 (rd:multiplier-count kept 0)) (= 2 (aref (rd:multiplier-rows kept) 0))
+                 (< (abs (- -1d-3 (aref (rd:multiplier-values kept) 0))) 1d-15))
+            () "The vector after the exchange: row ~D, value ~S." (aref (rd:multiplier-rows kept) 0) (aref (rd:multiplier-values kept) 0))
+    (rd-check-bounds "one exchange" kept matrix a 3)
+    (assert (<= (rd:gap-bound kept) 1d-13))
+    (assert (= 0 (rd-caller:certify-code kept 0.5d0 0.5d0)))
+    ;; Asked again there is nothing to exchange, and the count is the search's total.
+    (assert (= 0 (rd-caller:exchange-code kept 2d0)))
+    (assert (and (= 1 (rd:exchange-count kept)) (rd:certified? kept)))
+    ;; A search puts back what a search finds.
+    (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
+    (assert (and (equal '(2) (rd-left-out kept)) (= 0 (rd:exchange-count kept)))))
+  ;; An entry that is the factor exactly does not exceed it. Row 2 is twice row 1.
+  (let* ((entries '((0 0 1) (1 1 0.5d0) (2 1 1))) (matrix (csc-from-entries 3 2 entries)) (kept (rd:analyze matrix)))
+    (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
+    (assert (and (equal '(2) (rd-left-out kept)) (= 2d0 (rd-largest-entry kept)))
+            () "The premise: rows ~S left out, the largest entry ~S." (rd-left-out kept) (rd-largest-entry kept))
+    (assert (= 0 (rd-caller:exchange-code kept 2d0)))
+    (assert (and (= 0 (rd:exchange-count kept)) (equal '(2) (rd-left-out kept)))
+            () "An entry of 2 at a factor of 2: ~D exchanges." (rd:exchange-count kept)))
+  ;; Two vectors that hold the row that leaves. Row 3 is a thousand of row 1; row 4 is two thousand of it and row 2.
+  ;; The exchange is of row 4 for row 1, and row 3 becomes half of row 4 less half of row 2.
+  (let* ((entries '((0 0 1) (1 1 1d-3) (2 2 1) (3 1 1) (4 1 2) (4 2 1))) (matrix (csc-from-entries 5 3 entries))
+         (a (dr-dense 5 3 entries)) (kept (rd:analyze matrix)))
+    (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
+    (assert (and (equal '(3 4) (rd-left-out kept)) (< (abs (- 2000d0 (rd-largest-entry kept))) 1d-9))
+            () "The premise: rows ~S left out, the largest entry ~S." (rd-left-out kept) (rd-largest-entry kept))
+    (assert (= 0 (rd-caller:exchange-code kept 2d0)))
+    (assert (and (= 1 (rd:exchange-count kept)) (equal '(3 1) (rd-left-out kept)) (= 3 (rd:kept-count kept)))
+            () "Two vectors: ~D exchanges, rows ~S left out." (rd:exchange-count kept) (rd-left-out kept))
+    (let ((vectors (second (rd-vectors-copy kept))))
+      (assert (and (equal '((2 4) (2 4)) (mapcar #'first vectors))
+                   (every (lambda (got want) (< (abs (- got want)) 1d-15))
+                          (append (second (first vectors)) (second (second vectors))) '(0.5d0 -0.5d0 5d-4 -5d-4)))
+              () "Two vectors after the exchange: ~S." vectors))
+    (rd-check-bounds "two vectors" kept matrix a 5)
+    (assert (<= (rd:gap-bound kept) 1d-13) () "Two vectors: a gap bound of ~E." (rd:gap-bound kept))
+    ;; What follows a search follows an exchange: a reproof, a certificate, a step, a refresh, a classing.
+    (let ((out (zeros 3)) (residual (coerce '(1d0 2d-3 3d0 2d0 7d0) '(simple-array double-float (*)))))
+      (assert (= 0 (rd-caller:reprove-code kept matrix)))
+      (assert (= 0 (rd-caller:certify-code kept 1d-9 0.25d0)))
+      (assert (= 0 (rd-caller:step-code kept residual out)))
+      ;; The residual is in the range: the step is the kept rows' own, x = -(1, 2, 3).
+      (assert (and (< (abs (+ (aref out 0) 1d0)) 1d-12) (< (abs (+ (aref out 1) 2d0)) 1d-12) (< (abs (+ (aref out 2) 3d0)) 1d-12))
+              () "The step after an exchange: ~S." out)
+      (assert (= 0 (rd-caller:refresh-code kept matrix 1d-9)))
+      (assert (= 0 (rd-caller:certify-code kept 1d-9 0.25d0)))
+      (assert (= 0 (rd-caller:support-code kept 1d-6))))
+    ;; Steady state after an exchange: a reproof and a certificate allocate nothing.
+    (allocation-check "kept-rows-exchanged-loop" (lambda () (assert (= 0 (rd-caller:kept-loop kept matrix 1d-9 0.25d0 1))))))
+  ;; Matrices of dependent rows with their rows scaled apart by sixteens, so that searches keep short rows.
+  (let ((state (sb-ext:seed-random-state 20261130)) (cases 0) (exchanges 0) (changed 0))
+    (loop :for (bases columns extras) :in '((3 5 2) (4 6 3) (5 5 4) (6 9 5) (7 10 6))
+          :do (dotimes (repeat 8)
+                (multiple-value-bind (plain m) (rd-redundant-entries state bases columns extras)
+                  (let* ((scales (coerce (loop :repeat m :collect (nth (random 3 state) '(1d0 0.0625d0 16d0))) 'vector))
+                         (entries (loop :for (i j v) :in plain :collect (list i j (* v (aref scales i)))))
+                         (label (format nil "scaled ~D+~D rows by ~D #~D" bases extras columns repeat))
+                         (matrix (csc-from-entries m columns entries)) (a (dr-dense m columns entries))
+                         (kept (rd:analyze matrix)) (rank (dr-rank a)))
+                    (incf cases)
+                    ;; The search resolves a millionth of the rows' size, and the rows are up to a hundred long.
+                    (assert (= 0 (rd-caller:find-code kept matrix 1d-3 1d-12)))
+                    (assert (= rank (rd:kept-count kept)) () "~A: the search kept ~D rows of rank ~D." label (rd:kept-count kept) rank)
+                    (let ((before (rd-left-out kept)))
+                      (assert (= 0 (rd-caller:exchange-code kept 2d0)) () "~A: the exchange gave ~D." label
+                              (rd-caller:exchange-code kept 2d0))
+                      (incf exchanges (rd:exchange-count kept))
+                      (unless (equal before (rd-left-out kept)) (incf changed))
+                      (assert (eq (= 0 (rd:exchange-count kept)) (equal before (rd-left-out kept)))))
+                    ;; The kept count is the rank still, the kept rows are independent, exactly, no entry
+                    ;; exceeds the factor, and every bound holds.
+                    (assert (and (= rank (rd:kept-count kept)) (= (- m rank) (rd:left-out-count kept))))
+                    (assert (= rank (dr-rank (dr-rows a (rd-kept-rows kept m)))) () "~A: the kept rows are dependent." label)
+                    (assert (<= (rd-largest-entry kept) 2d0) () "~A: an entry of ~E stands." label (rd-largest-entry kept))
+                    (dotimes (p (rd:left-out-count kept))
+                      (let ((start (rd:multiplier-start kept p)))
+                        (dotimes (e (rd:multiplier-count kept p))
+                          (assert (not (member (aref (rd:multiplier-rows kept) (+ start e)) (rd-left-out kept))) ()
+                                  "~A: a vector holds a row left out." label))))
+                    (rd-check-bounds label kept matrix a m)
+                    (assert (<= (rd:gap-bound kept) 1d-9) () "~A: the gap bound is ~E." label (rd:gap-bound kept))))))
+    (assert (>= changed 15) () "The premise: ~D of ~D matrices had rows exchanged." changed cases)
+    ;; The consumer's matrix.
+    (let* ((case (with-open-file (stream (asdf:system-relative-pathname "coalton-linalg" "tests/kept-inverse-case.sexp"))
+                   (let ((*read-eval* nil)) (read stream))))
+           (m (getf case :rows)) (n (getf case :columns)) (entries (getf case :entries))
+           (matrix (csc-from-entries m n entries)) (a (dr-dense m n entries)) (kept (rd:analyze matrix))
+           (residual (coerce (getf case :residual) '(simple-array double-float (*))))
+           (bounds (zeros 2)) (out (zeros n)))
+      (assert (= 0 (rd-caller:bounds-code matrix 30 (zeros n) (zeros m) bounds)))
+      (let ((threshold (* 2d-8 (aref bounds 1))) (lower (* 2d-8 (aref bounds 0))) (upper (* 2d-8 (aref bounds 1))))
+        (assert (= 0 (rd-caller:find-code kept matrix threshold 1d-12)))
+        (assert (and (= 161 (rd:kept-count kept)) (equal '(109 9 37) (rd-left-out kept))))
+        (assert (> (rd-largest-entry kept) 2d4) () "The premise: the largest entry is ~E." (rd-largest-entry kept))
+        ;; Before: the floor is above the kept rows' smallest singular value, 2.70e-9.
+        (assert (= 3 (rd-caller:certify-code kept lower upper)))
+        (assert (= 0 (rd-caller:exchange-code kept 2d0)))
+        (assert (and (= 2 (rd:exchange-count kept)) (= 161 (rd:kept-count kept)) (equal '(36 9 163) (rd-left-out kept)))
+                () "The consumer's matrix: ~D exchanges, rows ~S left out." (rd:exchange-count kept) (rd-left-out kept))
+        (assert (<= (rd-largest-entry kept) 2d0))
+        (rd-check-bounds "the consumer's matrix, exchanged" kept matrix a m)
+        ;; After: certified at the consumer's floor, with a bound near the matrix's own 161st singular value,
+        ;; 9.89e-8, and replayed exactly.
+        (let ((code (rd-caller:certify-code kept lower upper)))
+          (assert (= 0 code) () "The consumer's matrix after the exchange: the outcome is ~D." code))
+        (assert (= 3 (rd-caller:proof-code kept)))
+        (assert (< 9.7d-8 (rd:proved-lower-bound kept) 9.9d-8) () "The consumer's matrix after the exchange: a bound of ~E."
+                (rd:proved-lower-bound kept))
+        (let ((failed (rd-inverse-replay a kept m n)))
+          (assert (null failed) () "The consumer's matrix after the exchange, replayed exactly: ~{~A~^; ~}." failed))
+        ;; And the step is taken, within the consumer's gate: its bound times the largest singular value's
+        ;; upper bound is under 7.8e-11.
+        (let ((code (rd-caller:step-code kept residual out)))
+          (assert (= 0 code) () "The consumer's step after the exchange: ~D." code))
+        (assert (<= (* (aref bounds 1) (rd:step-bound kept)) 7.8d-11) () "The consumer's step after the exchange: a bound of ~E."
+                (rd:step-bound kept))
+        (format t "EXCHANGE-CASE proved=~E step-bound=~E solve-bound=~E measured=~S gate=~E~%" (rd:proved-lower-bound kept)
+                (rd:step-bound kept) (rd:step-solve-bound kept) (rd:step-bound-measured? kept) (* (aref bounds 1) (rd:step-bound kept)))
+        ;; A search again is the search's own set again.
+        (assert (= 0 (rd-caller:find-code kept matrix threshold 1d-12)))
+        (assert (and (equal '(109 9 37) (rd-left-out kept)) (= 0 (rd:exchange-count kept))))))
+    (format t "EXCHANGE-PASS cases=~D changed=~D exchanges=~D~%" cases changed exchanges)))
+
 (defun run-rank-deficient-tests ()
   (run-rank-deficient-exact-tests)
   (run-rank-deficient-reprove-tests)
@@ -2301,5 +2478,6 @@ proved is replayed exactly, and held by exact inertia where the order allows it.
   (run-step-measured-tests)
   (run-certify-reach-tests)
   (run-certify-inverse-tests)
+  (run-exchange-tests)
   (run-rank-deficient-encapsulation-tests)
   (format t "RANK-DEFICIENT-TESTS-PASS~%"))

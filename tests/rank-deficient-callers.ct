@@ -4,7 +4,7 @@
                     (#:csc #:coalton-linalg/sparse/csc)
                     (#:arr #:coalton/lisparray) (#:cell #:coalton/cell)
                     (#:err #:coalton-linalg/errors))
-  (:export #:find-code #:reprove-code #:certify-code #:proof-code #:bounds-code #:analysis-code #:kept-loop
+  (:export #:find-code #:reprove-code #:certify-code #:proof-code #:exchange-code #:bounds-code #:analysis-code #:kept-loop
            #:step-code #:step-loop #:refresh-code #:refresh-to-code #:refresh-loop
            #:support-code #:support-loop))
 (cl:in-package #:coalton-linalg/tests/rank-deficient-callers)
@@ -74,6 +74,18 @@
       ((rd:ProofInertia) 1)
       ((rd:ProofCholesky) 2)
       ((rd:ProofInverse) 3)))
+
+  (declare exchange-code (rd:KeptRows * F64 -> UFix))
+  (define (exchange-code kept factor)
+    "Exhaustively matched outcome: exchanged 0, nothing kept 1, bad factor 2, limit 3, non-finite 4; a typed error's category from 91."
+    (catch (match (rd:exchange-kept-rows! kept factor)
+             ((rd:Exchanged) 0)
+             ((rd:ExchangeNothingKept) 1)
+             ((rd:ExchangeBadFactor) 2)
+             ((rd:ExchangeLimit) 3)
+             ((rd:ExchangeNonFinite) 4))
+      ((the err:LinalgError problem) (error-code problem))
+      (_ 99)))
 
   (declare bounds-code (csc:Matrix * UFix * arr:LispArray F64 * arr:LispArray F64 * arr:LispArray F64 -> UFix))
   (define (bounds-code matrix steps work-columns work-rows out)

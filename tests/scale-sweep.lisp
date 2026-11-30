@@ -607,6 +607,22 @@ function of the exponent that returns the outputs. The run's source is kept, to 
                    (sweep-out "the gap bound" (rd:gap-bound kept) 1 :kind :bound)
                    (sweep-out "the lower bound proved" (rd:proved-lower-bound kept) 1))))))
 
+     (sweep-entry "rows exchanged on a kept set: the factor is a ratio and is not scaled"
+         (rd:exchange-kept-rows!)
+         1d-15
+         ((-1020 -1020 :no-input) (-1000 -1000 :looser) (-800 1020 :exact))
+       (lambda (k)
+         ;; The last row is 64 of the second, which the search keeps.
+         (let* ((matrix (sweep-stored (sweep-rows '((1 2 0) (0 1/64 3/64) (2 0 1) (0 1 3))) k)) (kept (rd:analyze matrix))
+                (floor (sweep-number (scale-float 1d0 -20) k)))
+           (sweep-need (rd:find-kept-rows! kept matrix floor 1d-12) coalton-linalg/sparse/rank-deficient:FindFound)
+           (sweep-need (rd:exchange-kept-rows! kept 2d0) coalton-linalg/sparse/rank-deficient:Exchanged)
+           (when (and (zerop k) (/= 1 (rd:exchange-count kept)))
+             (error 'sweep-premise :text (format nil "~D exchanges were made, not 1." (rd:exchange-count kept))))
+           (list (sweep-out "how many exchanges" (rd:exchange-count kept) 0)
+                 (sweep-out "the vector" (sweep-prefix (rd:multiplier-values kept) (rd:multiplier-count kept 0)) 0)
+                 (sweep-out "the gap bound" (rd:gap-bound kept) 1 :kind :bound)))))
+
      (sweep-entry "the step on certified kept rows, the matrix and the residual scaled together"
          (rd:step! rd:step-solve-bound rd:step-bound rd:step-norm-term rd:step-outside-term rd:solve-growth
           rd:solve-backward-bound rd:predicted-rate)
