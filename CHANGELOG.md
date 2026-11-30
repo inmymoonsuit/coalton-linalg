@@ -2,6 +2,29 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.24.0 — 2026-11-30
+
+`coalton-linalg/sparse/rank-deficient`. [Record](docs/batch24.md).
+
+- **`certify!` has a third proof**, tried where the first two return without resolving:
+  an inverse of the kept rows' triangle, and a measurement of how near to orthonormal it
+  makes them. It reaches kept rows whose smallest singular value is below the root of a
+  rounding of their size, where forming their Gram matrix loses it. On a consumer's
+  matrix of 164 rows and 161 columns, whose kept rows have a smallest singular value of
+  2.70e-9, the outcome was `CertificateUnresolved` at every floor and is `Certified` at
+  every floor below that value, with a bound of 2.70426e-9. The statement certified is
+  what it was. Where either earlier proof proves or refuses, nothing changes.
+- **So some calls that returned `CertificateUnresolved` now return `Certified`**: two
+  rows 4e-8 apart, asked at a floor of 1e-10, are the example the contract used.
+- **New: `certificate-proof`** and its type `CertificateProof` say which proof made the
+  standing certificate's bound.
+- A bound the third proof makes is no rung of the ladder: it is the bound the proof
+  finds, and is usually close to the smallest singular value of the kept rows.
+- The first certificate that needs the third proof, for a kept set, allocates its dense
+  storage, under the handle's entry budget; later ones on that kept set do not.
+- The system now loads the dense packages before the sparse ones, since
+  `sparse/rank-deficient` uses `dense/orthogonal`. No package's interface changes by it.
+
 ## 0.23.1 — 2026-11-30
 
 `coalton-linalg/sparse/rank-deficient`. [Record](docs/batch23.md).

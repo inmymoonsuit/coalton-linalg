@@ -48,6 +48,9 @@ from it.
   floors in the matrix's own units.
 - `proved-lower-bound(kept)`: what the standing certificate proved of the kept rows, at
   least the upper floor asked for and usually far above it.
+- `certificate-proof(kept) -> CertificateProof`: which of the three proofs made that
+  bound, `ProofInertia`, `ProofCholesky` or `ProofInverse`; `ProofNone` when no
+  certificate stands.
 - `residual-bound(kept, position)`, `gap-bound(kept)`: the bounds as last proved.
 - `kept-count`, `left-out-count`, `left-out-rows`; `multiplier-start`,
   `multiplier-count`, `multiplier-rows`, `multiplier-values` for the vectors as kept;
@@ -90,7 +93,7 @@ from it.
 | Certified | The statement below is proved |
 | CertificateGapAboveFloor | The gap bound is not below the lower floor: a singular value beyond the kept count may reach it |
 | CertificateKeptNotAboveFloor | The kept rows were not proved above the upper floor, by a factorization accurate at that floor |
-| CertificateUnresolved | Neither proof resolves the upper floor: the first's own error exceeds it, and the second's exceeds the square of the kept rows' smallest singular value |
+| CertificateUnresolved | None of the three proofs resolves the upper floor: the first's own error exceeds it, the second's exceeds the square of the kept rows' smallest singular value, and the third's allowances reach 1 or its bound is below the floor |
 | CertificateBadFloor | A floor was not positive and finite, or the lower exceeded the upper |
 | CertificateNothingKept | No kept set stands, or its bounds do not |
 
@@ -193,6 +196,57 @@ third of the singular value.
 - Kept rows that share a column with many others make G dense, which is why this is the
   second proof and not the first.
 
+**Where the second cannot either, a third is tried**, on the kept rows themselves. Forming
+G rounds every entry by about a rounding of the rows' size squared, so the second proof
+sees no singular value below about the root of that, a ten-millionth of the rows' size.
+The third never squares the rows. It rests on two facts about any square matrix X
+whatever, with W = J_Sᵀ X:
+
+- the smallest singular value of J_S is at least that of W over the norm of X;
+- where `‖I − WᵀW‖₂ ≤ δ < 1`, the smallest singular value of W is at least `(1 − δ)^½`.
+
+So every singular value of J_S is at least
+
+    (1 − δ)^½ / ‖X‖_F ,
+
+and the bound proved is that, rounded down. X is the inverse of the triangle of a
+[pivoted QR](orthogonal.md) of J_Sᵀ, in the pivot order, which makes W nearly orthonormal
+and δ small. **Nothing is assumed of X**: neither the factorization's backward error nor
+the inverse's accuracy enters the proof. W and its Gram matrix are formed, and δ is what
+they show, with the rounding of forming them taken on:
+
+- the Frobenius norm of `I − WᵀW` as computed;
+- the Gram matrix's rounding: `γ(n+2)` times the squared Frobenius norm of W as computed;
+- the product's rounding ρ: `γ(c+2)` times the Frobenius norm of `|J_Sᵀ| |X|`, c the
+  longest column of the kept rows. The exact W is within ρ of the computed one, whose
+  2-norm is at most `(1 + ‖I − WᵀW‖)^½`, so it enters as `2 ρ (1 + ‖I − WᵀW‖)^½ + ρ²`.
+
+A poor X costs the bound and never its truth.
+
+- **Its reach is a condition number.** ρ is about `c u` times the norm of `|J_Sᵀ| |X|`,
+  which is about the kept rows' condition number; the proof serves until that passes 1.
+  In the tests' family of chains it certifies rows whose smallest singular value is
+  10⁻¹⁴ of their largest, and returns `CertificateUnresolved` beyond.
+- **It asks about no bound and has no ladder**: it proves the one bound it finds, and that
+  is taken where it is not below the floor. The bound is within `‖X‖_F / ‖X‖₂` and
+  `(1 − δ)^½` of the smallest singular value, so it is nearly that value where one
+  singular value is far below the rest: on a consumer's matrix, 2.70426e-9 against
+  2.70440e-9.
+- **Its storage is dense and is made at the first certificate that needs it** for a kept
+  set: the QR of an n by r matrix, an n by r product and an r by r inverse, each under
+  the handle's entry budget. That call allocates; later calls on the same kept set do
+  not. Its work is of order `n r²`: 7 milliseconds for 161 rows in 161 columns. Where the
+  budget does not hold it the outcome is `CertificateUnresolved`, as before.
+- It is tried only after the first two have returned without resolving, and where either
+  proves or refuses, nothing changes.
+
+**What a certificate cannot do is raise the kept rows' own singular values.** They can
+lie far below the matrix's, as [dependent rows](dependent-rows.md) says of any search
+that takes rows in order. On the consumer's matrix above, the 161st singular value of
+the matrix is 9.89e-8 and the smallest of the 161 rows a search kept is 2.70e-9: the
+third proof certifies those rows at any floor below the second number and at none above
+it, which is the truth about them.
+
 **A bound is proved only with room for the factorization's own error.** The matrix
 factored is shifted by more than the bound asked about, by at least the factorization's
 measured backward bound, so that kept rows whose smallest singular value equals a bound
@@ -210,8 +264,11 @@ a pivot of exactly zero and is made again with a margin written. A floor so far 
 the rows that its product with the matrix's power of two is not a number the format
 holds is the first of these as well. Two rows 4 × 10⁻⁸ apart have a smallest singular
 value near 2 × 10⁻⁸: asked for a floor of 10⁻⁶ the answer is the first, and for a floor of
-10⁻¹⁰, which is true of them, the second: the first proof resolves a floor of about a
-ten-millionth of the matrix's size, and the second a singular value of about that.
+10⁻¹⁰, which is true of them, neither: the first proof resolves a floor of about a
+ten-millionth of the matrix's size and the second a singular value of about that, and
+the third certifies these rows with a bound near 2 × 10⁻⁸. The second refusal is left
+for rows beyond the third proof as well, whose condition number is about the reciprocal
+of a rounding.
 
 **The search's threshold and the floors are different numbers.** The search is run at a
 tolerance well inside the gap between the singular values that are kept and those that

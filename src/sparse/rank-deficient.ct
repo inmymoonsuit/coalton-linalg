@@ -7,6 +7,7 @@
                     (#:gram #:coalton-linalg/sparse/gram)
                     (#:aug #:coalton-linalg/sparse/augmented)
                     (#:ldlt #:coalton-linalg/sparse/spd-ldlt)
+                    (#:qr #:coalton-linalg/dense/orthogonal)
                     (#:fp #:coalton-linalg/internal/float)
                     (#:err #:coalton-linalg/errors))
   (:import-from #:coalton/math #:finite?)
@@ -23,6 +24,7 @@
            #:CertificateStatus #:Certified #:CertificateGapAboveFloor #:CertificateKeptNotAboveFloor
            #:CertificateUnresolved #:CertificateBadFloor #:CertificateNothingKept
            #:certify! #:certified? #:proved-lower-bound
+           #:CertificateProof #:ProofNone #:ProofInertia #:ProofCholesky #:ProofInverse #:certificate-proof
            #:StepStatus #:StepTaken #:StepNoCertificate #:StepBadSize #:StepNonFiniteRhs #:StepFactorRefused
            #:StepBoundNotReached #:StepNonFiniteResult
            #:step! #:step-taken? #:step-solve-bound #:step-bound #:step-corrections #:correction-limit
@@ -89,6 +91,18 @@
     (reach UFix)
     (figures (arr:LispArray F64)))
 
+  (define-struct InverseProof
+    "What the certificate's third proof works in, for one kept set: the kept rows' pattern, the pivoted QR of their transpose, the inverse of its triangle, the transpose's product with that inverse, where each kept row stands in the pivot order, and the longest column of the kept rows."
+    (pointers (arr:LispArray UFix))
+    (rows (arr:LispArray UFix))
+    (decomposition qr:Decomposition)
+    (dense (arr:LispArray F64))
+    (inverse (arr:LispArray F64))
+    (places (arr:LispArray UFix))
+    (longest UFix)
+    (figures (arr:LispArray F64))
+    (scratch (arr:LispArray F64)))
+
   (define-struct KeptStorage
     "Owns the search, a copy of the pattern by rows, the kept vectors, and what the certificate factors."
     (rows UFix)
@@ -134,7 +148,8 @@
     (row-counts (arr:LispArray UFix))
     (row-touched (arr:LispArray UFix))
     (kept-pattern (cell:Cell (Optional csc:Matrix)))
-    (gram-proof (cell:Cell (Optional GramProof))))
+    (gram-proof (cell:Cell (Optional GramProof)))
+    (inverse-proof (cell:Cell (Optional InverseProof))))
 
   (repr :transparent)
   (define-type KeptRows
@@ -184,11 +199,24 @@
     CertificateKeptNotAboveFloor
     "The kept rows were not proved above the upper floor, by a factorization accurate at that floor."
     CertificateUnresolved
-    "The proof's own error exceeds the upper floor: the floor is below what this method resolves."
+    "None of the three proofs resolves the upper floor: the error of each exceeds what it would have to show."
     CertificateBadFloor
     "A floor was not positive and finite, or the lower exceeded the upper."
     CertificateNothingKept
     "No kept set stands, or its bounds do not.")
+
+  (derive Eq)
+  (repr :enum)
+  (define-type CertificateProof
+    "Which proof made the standing certificate's bound on the kept rows."
+    ProofNone
+    "No certificate stands."
+    ProofInertia
+    "The inertia of the kept rows' augmented matrix."
+    ProofCholesky
+    "Cholesky on the kept rows' Gram matrix less a shift."
+    ProofInverse
+    "An inverse of the kept rows' triangle, and how near to orthonormal it makes them.")
 
   (declare default-analysis-entry-limit UFix)
   (define default-analysis-entry-limit
@@ -204,7 +232,8 @@
   ;; The state array: [0] 1 when a kept set and its vectors stand; [1] the rows left out; [2] 1
   ;; when the bounds stand for the values held; [3] 1 when a certificate stands; [4] 1 when the
   ;; factor the symbolic analysis holds is the solve's, for the standing certificate; [5] 1 when a
-  ;; step stands; [6] 1 when the supports stand classed.
+  ;; step stands; [6] 1 when the supports stand classed; [7] which proof made the latest certificate's
+  ;; bound: 1 the inertia of the augmented matrix, 2 Cholesky on the Gram matrix, 3 the inverse.
   ;;
   ;; The notes: [0] the vector and [1] the entry the latest classing could not decide, the row
   ;; count and 0 when there was none; [2] the dependent sets it found.
@@ -254,7 +283,7 @@
     (arr:set! scale 3 -1.0d0)
     (MkKeptRows
      (KeptStorage m n maximum-entries analysis column-starts row-indices row-starts row-columns row-positions
-                  (arr:make entry-total 0.0d0) scale (arr:make 7 (the UFix 0))
+                  (arr:make entry-total 0.0d0) scale (arr:make 8 (the UFix 0))
                   (arr:make m (the UFix 1)) (arr:make (+ m 1) (the UFix 0))
                   (cell:new (arr:make 0 (the UFix 0))) (cell:new (arr:make 0 0.0d0))
                   (arr:make m -1.0d0) (arr:make m 0.0d0)
@@ -266,7 +295,7 @@
                   (arr:make m -1.0d0) (arr:make 3 (the UFix 0))
                   (arr:make m -1.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0) (arr:make m 0.0d0)
                   (arr:make m (the UFix 0)) (arr:make m (the UFix 0))
-                  (cell:new None) (cell:new None))))
+                  (cell:new None) (cell:new None) (cell:new None))))
 
   (declare analyze (csc:Matrix -> KeptRows))
   (define (analyze matrix)
@@ -605,6 +634,7 @@
     ;; The second proof's storage is of this kept set and is made only if a certificate needs it.
     (cell:write! (.kept-pattern s) (Some pattern))
     (cell:write! (.gram-proof s) None)
+    (cell:write! (.inverse-proof s) None)
     (cell:write! (.augmented s) (arr:make (aug:entry-count plan) 0.0d0))
     (cell:write! (.plan s) (Some plan))
     (cell:write! (.symbolic s) (Some symbolic))
@@ -1045,9 +1075,158 @@
       (when (and (finite? allowance) (> proved 0.0d0))
         (arr:set! figures 0 (* (- 1.0d0 (* 4.0d0 fp:unit-roundoff)) (math:sqrt proved))))))
 
+  (declare inverse-proof! (KeptStorage -> Optional InverseProof))
+  (define (inverse-proof! s)
+    "The third proof's storage for the standing kept set, made at the first call that needs it: a dense QR of the kept rows' transpose and two dense arrays, each under the handle's entry budget. None where the budget does not hold them, where the kept rows outnumber the columns, and where no kept set stands."
+    (match (cell:read (.inverse-proof s))
+      ((Some held) (Some held))
+      ((None)
+       (match (cell:read (.kept-pattern s))
+         ((None) None)
+         ((Some pattern)
+          (let n = (csc:column-count pattern))
+          (let r = (csc:row-count pattern))
+          (let made =
+            (if (> r n)
+                None
+                (catch
+                    (progn
+                      (let decomposition = (qr:make-decomposition-with-limit n r (.limit s)))
+                      (let pointers = (csc:column-pointers pattern))
+                      (let longest = (cell:new (the UFix 0)))
+                      (for ((j 0 (+ j 1))) :while (< j n)
+                        (let count = (- (arr:aref pointers (+ j 1)) (arr:aref pointers j)))
+                        (when (> count (cell:read longest)) (cell:write! longest count)))
+                      (Some (InverseProof pointers (csc:row-indices pattern) decomposition
+                                          (arr:make (* n r) 0.0d0) (arr:make (* r r) 0.0d0)
+                                          (arr:make r (the UFix 0)) (cell:read longest) (arr:make 9 0.0d0)
+                                          (arr:make 6 0.0d0))))
+                  (_ None))))
+          (cell:write! (.inverse-proof s) made)
+          made)))))
+
+  (declare inverse-bound! (KeptStorage * InverseProof -> Void))
+  (define (inverse-bound! s proof)
+    "Prove a lower bound on every singular value of the kept rows A, divided, and write it into the proof's figures[0], or 0. For any square X, the smallest singular value of A is at least that of A^T X over the norm of X; and where I - (A^T X)^T (A^T X) has norm delta below 1, that of A^T X is at least the root of 1 - delta. X is the inverse of the triangle of a pivoted QR of A^T, in the pivot order, and nothing is assumed of it: the product W = A^T X and its Gram matrix are formed and delta is what they show, with the rounding of the two taken on. The other figures: [1] the Frobenius norm of I - W^T W as computed; [2] that of |A^T| |X|; [3] the bound on the product's rounding, as a norm; [4] the bound on the Gram matrix's; [5] delta; [6] the Frobenius norm of X; [7] the squared Frobenius norm of W. See docs/rank-deficient.md."
+    (let figures = (.figures proof))
+    (arr:set! figures 0 0.0d0)
+    ;; Every running sum is a slot of the scratch array: [0] and [1] an entry's sum and its
+    ;; magnitudes', [2] to [5] the squares of the inverse, the product, the magnitudes and the residual.
+    (let scratch = (.scratch proof))
+    (let pointers = (.pointers proof))
+    (let rows = (.rows proof))
+    (let places = (.places proof))
+    (let dense = (.dense proof))
+    (let inverse = (.inverse proof))
+    (let values = (cell:read (.kept-values s)))
+    (let n = (- (arr:length pointers) 1))
+    (let r = (arr:length places))
+    ;; The transpose, a kept row a column.
+    (for ((q 0 (+ q 1))) :while (< q (arr:length dense))
+      (arr:set! dense q 0.0d0))
+    (for ((j 0 (+ j 1))) :while (< j n)
+      (for ((q (arr:aref pointers j) (+ q 1))) :while (< q (arr:aref pointers (+ j 1)))
+        (arr:set! dense (+ j (* (arr:aref rows q) n)) (arr:aref values q))))
+    (when (== (qr:factor! (.decomposition proof) dense) qr:FactorSuccess)
+      (let triangle = (qr:factor-work (.decomposition proof)))
+      (let order = (qr:factor-permutation (.decomposition proof)))
+      (for ((k 0 (+ k 1))) :while (< k r)
+        (arr:set! places (arr:aref order k) k))
+      ;; The inverse of the triangle, a column at a time from the columns before it.
+      (let sound = (cell:new True))
+      (for ((j 0 (+ j 1))) :while (and (< j r) (cell:read sound))
+        (let pivot = (arr:aref triangle (+ j (* j n))))
+        (cond
+          ((== pivot 0.0d0) (cell:write! sound False) (values))
+          (True
+           (let reciprocal = (/ 1.0d0 pivot))
+           (for ((i 0 (+ i 1))) :while (< i j)
+             (arr:set! scratch 0 0.0d0)
+             (for ((k i (+ k 1))) :while (< k j)
+               (arr:set! scratch 0 (+ (arr:aref scratch 0)
+                                   (* (arr:aref inverse (+ i (* k r))) (arr:aref triangle (+ k (* j n)))))))
+             (arr:set! inverse (+ i (* j r)) (- 0.0d0 (* (arr:aref scratch 0) reciprocal))))
+           (arr:set! inverse (+ j (* j r)) reciprocal))))
+      (when (cell:read sound)
+        ;; The Frobenius norm of the inverse, upward.
+        (arr:set! scratch 2 0.0d0)
+        (for ((j 0 (+ j 1))) :while (< j r)
+          (for ((i 0 (+ i 1))) :while (<= i j)
+            (let v = (arr:aref inverse (+ i (* j r))))
+            (arr:set! scratch 2 (+ (arr:aref scratch 2) (* v v)))))
+        (let held = (fp:count->float (* r r)))
+        (let inverse-norm = (* (+ 1.0d0 (* 4.0d0 fp:unit-roundoff))
+                               (math:sqrt (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ held 2.0d0)))
+                                             (+ (arr:aref scratch 2) (* held fp:least-positive))))))
+        ;; The product W = A^T X, a row of A^T at a time, with the same sum of magnitudes.
+        (arr:set! scratch 3 0.0d0)
+        (arr:set! scratch 4 0.0d0)
+        (for ((i 0 (+ i 1))) :while (< i n)
+          (for ((k 0 (+ k 1))) :while (< k r)
+            (arr:set! scratch 0 0.0d0)
+            (arr:set! scratch 1 0.0d0)
+            (for ((q (arr:aref pointers i) (+ q 1))) :while (< q (arr:aref pointers (+ i 1)))
+              (let place = (arr:aref places (arr:aref rows q)))
+              (when (<= place k)
+                (let term = (* (arr:aref values q) (arr:aref inverse (+ place (* k r)))))
+                (arr:set! scratch 0 (+ (arr:aref scratch 0) term))
+                (arr:set! scratch 1 (+ (arr:aref scratch 1) (abs term)))))
+            (arr:set! dense (+ i (* k n)) (arr:aref scratch 0))
+            (arr:set! scratch 3 (+ (arr:aref scratch 3) (* (arr:aref scratch 0) (arr:aref scratch 0))))
+            (arr:set! scratch 4 (+ (arr:aref scratch 4) (* (arr:aref scratch 1) (arr:aref scratch 1))))))
+        (let filled = (fp:count->float (* n r)))
+        (let upward = (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ filled 2.0d0))))
+        (let product-norm-squared = (* upward (+ (arr:aref scratch 3) (* filled fp:least-positive))))
+        (let magnitude-norm = (* (+ 1.0d0 (* 4.0d0 fp:unit-roundoff))
+                                 (math:sqrt (* upward (+ (arr:aref scratch 4) (* filled fp:least-positive))))))
+        ;; I - W^T W as computed, by its upper triangle.
+        (arr:set! scratch 5 0.0d0)
+        (for ((k 0 (+ k 1))) :while (< k r)
+          (for ((l k (+ l 1))) :while (< l r)
+            (arr:set! scratch 0 0.0d0)
+            (for ((i 0 (+ i 1))) :while (< i n)
+              (arr:set! scratch 0 (+ (arr:aref scratch 0) (* (arr:aref dense (+ i (* k n))) (arr:aref dense (+ i (* l n)))))))
+            (let off = (if (== k l) (- 1.0d0 (arr:aref scratch 0)) (arr:aref scratch 0)))
+            (arr:set! scratch 5 (+ (arr:aref scratch 5)
+                                             (if (== k l) (* off off) (* 2.0d0 (* off off)))))))
+        (let measured = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff))
+                           (math:sqrt (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ held 2.0d0)))
+                                         (+ (arr:aref scratch 5) (* held fp:least-positive))))))
+        ;; The product's rounding: an entry is a sum of at most the longest column's count of
+        ;; rounded products, within gamma of the sum of their magnitudes, and a product that
+        ;; underflows adds at most the smallest positive number.
+        (let gamma = (rounding (+ (.longest proof) 2)))
+        (let product-rounding = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff))
+                                   (+ (* (* gamma (+ 1.0d0 (* 2.0d0 gamma))) magnitude-norm)
+                                      (* (* filled (fp:count->float (+ (.longest proof) 1))) fp:least-positive))))
+        ;; The Gram matrix's: an entry is a sum of n rounded products, and the matrix of the
+        ;; sums of their magnitudes has norm at most the squared Frobenius norm of W.
+        (let gram-rounding = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff))
+                                (+ (* (rounding (+ n 2)) product-norm-squared)
+                                   (* (* held (fp:count->float (+ n 1))) fp:least-positive))))
+        ;; W as computed has 2-norm at most the root of 1 + |I - W^T W|; the exact product is
+        ;; within the product's rounding of it.
+        (let spread = (* (+ 1.0d0 (* 4.0d0 fp:unit-roundoff))
+                         (math:sqrt (* (+ 1.0d0 (* 4.0d0 fp:unit-roundoff)) (+ 1.0d0 (+ measured gram-rounding))))))
+        (let delta = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff))
+                        (+ (+ measured gram-rounding)
+                           (+ (* 2.0d0 (* product-rounding spread)) (* product-rounding product-rounding)))))
+        (arr:set! figures 1 measured)
+        (arr:set! figures 2 magnitude-norm)
+        (arr:set! figures 3 product-rounding)
+        (arr:set! figures 4 gram-rounding)
+        (arr:set! figures 5 delta)
+        (arr:set! figures 6 inverse-norm)
+        (arr:set! figures 7 product-norm-squared)
+        (when (and (finite? delta) (< delta 1.0d0) (finite? inverse-norm) (> inverse-norm 0.0d0))
+          (let proved = (* (- 1.0d0 (* 4.0d0 fp:unit-roundoff))
+                           (/ (math:sqrt (* (- 1.0d0 (* 4.0d0 fp:unit-roundoff)) (- 1.0d0 delta))) inverse-norm)))
+          (when (finite? proved)
+            (arr:set! figures 0 proved))))))
+
   (declare certify! (KeptRows * F64 * F64 -> CertificateStatus))
   (define (certify! kept lower-floor upper-floor)
-    "Ask that no singular value of the matrix the bounds were last proved for lie between two floors, in its own units: the gap bound below the lower, and every singular value of the kept rows above the upper, the second proved by the inertia of their augmented matrix. The bound proved on the kept rows is as large as a short ladder of trials finds and is read by proved-lower-bound. See docs/rank-deficient.md."
+    "Ask that no singular value of the matrix the bounds were last proved for lie between two floors, in its own units: the gap bound below the lower, and every singular value of the kept rows above the upper, the second by the first of three proofs that resolves it: the inertia of their augmented matrix, Cholesky on their Gram matrix, and an inverse of their triangle. The bound proved on the kept rows is as large as a short ladder of trials finds, or what the third proof finds, and is read by proved-lower-bound; certificate-proof says which proof made it. See docs/rank-deficient.md."
     (let s = (storage kept))
     (let st = (.state s))
     (arr:set! st 3 0)
@@ -1080,6 +1259,7 @@
     (let trial = (cell:new (if (> remembered target) remembered 0.125d0)))
     (let verdict = (cell:new (the UFix 2)))
     (let proved = (cell:new 0.0d0))
+    (let by = (cell:new (the UFix 1)))
     (for () :while (and (== (cell:read proved) 0.0d0) (> (cell:read trial) target))
       (cell:write! verdict (try-floor! s plan symbolic (cell:read trial)))
       (cond
@@ -1105,9 +1285,23 @@
            (when (== (cell:read proved) 0.0d0)
              (gram-floor! proof target)
              (when (>= (arr:aref (.figures proof) 0) target)
-               (cell:write! proved (arr:aref (.figures proof) 0))))))))
+               (cell:write! proved (arr:aref (.figures proof) 0))))
+           (when (> (cell:read proved) 0.0d0) (cell:write! by 2))))))
+    ;; Where forming the Gram matrix loses the smallest singular value too, the third: an inverse
+    ;; of the kept rows' triangle, whose error is of the rows and not of their squares. It asks
+    ;; about no bound: it proves the one it finds, and that is taken where it is not below the floor.
+    (when (and (== (cell:read proved) 0.0d0) (== (cell:read verdict) 2))
+      (match (inverse-proof! s)
+        ((None) (values))
+        ((Some proof)
+         (inverse-bound! s proof)
+         (arr:set! (.figures proof) 8 down)
+         (when (>= (arr:aref (.figures proof) 0) target)
+           (cell:write! proved (arr:aref (.figures proof) 0))
+           (cell:write! by 3)))))
     (cond
       ((> (cell:read proved) 0.0d0)
+       (arr:set! st 7 (cell:read by))
        (arr:set! (.scale s) 4 (cell:read proved))
        ;; Back in the caller's units, downward: the statement is that every singular value exceeds it.
        (let bound = (inline (lowered (cell:read proved) up)))
@@ -1126,6 +1320,37 @@
   (define (proved-lower-bound kept)
     "The bound the standing certificate proved: every singular value of the kept rows, and so the kept count's largest of the matrix, exceeds it. At least the upper floor asked for; -1 when no certificate stands."
     (arr:aref (.scale (storage kept)) 3))
+
+  (declare certificate-proof (KeptRows -> CertificateProof))
+  (define (certificate-proof kept)
+    "Which proof made the standing certificate's bound: ProofNone when no certificate stands."
+    (let st = (.state (storage kept)))
+    (cond
+      ((/= (arr:aref st 3) 1) ProofNone)
+      ((== (arr:aref st 7) 3) ProofInverse)
+      ((== (arr:aref st 7) 2) ProofCholesky)
+      (True ProofInertia)))
+
+  (declare inverse-proof-figures (KeptRows -> arr:LispArray F64))
+  (define (inverse-proof-figures kept)
+    "Not exported; read by the tests, which replay the third proof in exact arithmetic. The figures inverse-bound! left at the latest certificate that reached it, and at [8] the power of two the rows were divided by; empty where the third proof's storage was never made."
+    (match (cell:read (.inverse-proof (storage kept)))
+      ((Some proof) (.figures proof))
+      ((None) (arr:make 0 0.0d0))))
+
+  (declare inverse-proof-factor (KeptRows -> arr:LispArray F64))
+  (define (inverse-proof-factor kept)
+    "Not exported; read by the tests. The inverse the third proof used, upper triangular in the pivot order, by columns."
+    (match (cell:read (.inverse-proof (storage kept)))
+      ((Some proof) (.inverse proof))
+      ((None) (arr:make 0 0.0d0))))
+
+  (declare inverse-proof-places (KeptRows -> arr:LispArray UFix))
+  (define (inverse-proof-places kept)
+    "Not exported; read by the tests. Where each kept row stands in the third proof's pivot order."
+    (match (cell:read (.inverse-proof (storage kept)))
+      ((Some proof) (.places proof))
+      ((None) (arr:make 0 (the UFix 0)))))
 
   ;;; The step. See docs/rank-deficient.md, The step, and docs/design-rank-deficient-step.md.
 

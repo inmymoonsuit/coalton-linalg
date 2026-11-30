@@ -293,6 +293,9 @@ A search withdraws the earlier set and its bounds. After the analysis only
 | `Certified`, `CertificateGapAboveFloor`, `CertificateKeptNotAboveFloor`, `CertificateUnresolved`, `CertificateBadFloor`, `CertificateNothingKept` | CertificateStatus values |
 | `certify!` | KeptRows * F64 * F64 -> CertificateStatus; a lower and an upper floor, in the matrix's units |
 | `certified?` | KeptRows -> Boolean |
+| `CertificateProof` | Which proof made a certificate's bound |
+| `ProofNone`, `ProofInertia`, `ProofCholesky`, `ProofInverse` | CertificateProof values |
+| `certificate-proof` | KeptRows -> CertificateProof; the proof that made the standing certificate's bound, ProofNone when none stands |
 | `proved-lower-bound` | KeptRows -> F64; what the standing certificate proved every singular value of the kept rows exceeds, otherwise -1 |
 | `largest-singular-bounds!` | coalton-linalg/sparse/csc:Matrix * UFix * V * V * V -> Void; a lower and an upper bound on the largest singular value, into the third array |
 | `StepStatus` | Outcome type of step! |

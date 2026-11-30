@@ -162,6 +162,20 @@ For eigenvalues and singular values, built and [planned](design-sparse-eigenvalu
   Algebraic Eigenvalue Problems: A Practical Guide*, SIAM, 2000:
   [the online edition](https://www.cs.ucdavis.edu/~bai/ET/contents.html).
 
+## Batch 24: the certificate's third proof
+
+The two inequalities the proof rests on are elementary and were derived here: that the
+smallest singular value of a product is at most that of one factor times the norm of
+the other, and that a matrix whose Gram matrix is within δ of the identity has every
+singular value at least the root of 1 − δ. The rounding bounds are the standard ones for
+an inner product, as in Higham, *Accuracy and Stability of Numerical Algorithms*,
+chapter 3, with the constants written out on the contract page. Bounding an inverse's
+norm through a computed approximate inverse and a measured residual is the common device
+of verified numerical computation; no paper's algorithm was followed and no
+implementation or listing was opened. The QR factorization is the library's own. The
+tests' reference replays the proof in exact integer arithmetic from the inverse the
+library used, and holds the bound by exact inertia where the order allows.
+
 ## Batch 20: least squares on an operator
 
 The bidiagonalization is that of Golub and Kahan (1965), and its use for least squares,

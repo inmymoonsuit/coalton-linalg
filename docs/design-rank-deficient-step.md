@@ -143,6 +143,19 @@ is tried first because it costs nothing more than the solve's own analysis; wher
 does not resolve, the second is made. Its allowances are in
 [the contract](rank-deficient.md#what-is-proved).
 
+**A third proof of (c), since [Batch 24](batch24.md).** The consumer's next matrix had
+161 kept rows with a smallest singular value of 2.7e-9 of a largest near 1. Its square is
+below the rounding of forming the Gram matrix, so the squared proof could not see it,
+and the floor was far below what the proof on the matrix itself resolves. Both are
+limited by the root of a rounding because both factor something with the square in it.
+The third squares nothing ill-conditioned: it multiplies the rows by an inverse of their
+triangle first, and squares the product, which is nearly orthonormal. What is left is a
+rounding times the rows' condition number, where the others had its root against the
+singular value or the floor. A backward-error theorem for the QR would have given the
+same reach with constants that are not published as numbers; forming the product and
+measuring it needs no theorem about the factorization at all, and so the inverse can
+come from any method. It is third because it is dense.
+
 ## The step
 
     x = J_S⁺ ( C⁺ r ).

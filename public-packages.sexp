@@ -2,7 +2,7 @@
 ;;; tests/packages.lisp holds this file to the sources, to the system's version, and to the two
 ;;; documents that list the public packages for a reader.
 (:library "coalton-linalg"
- :version "0.23.1"
+ :version "0.24.0"
  :public ("coalton-linalg/conjugate-gradient"
           "coalton-linalg/dense/indefinite-ldlt"
           "coalton-linalg/dense/jacobi"

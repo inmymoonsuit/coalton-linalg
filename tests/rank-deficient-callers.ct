@@ -4,7 +4,7 @@
                     (#:csc #:coalton-linalg/sparse/csc)
                     (#:arr #:coalton/lisparray) (#:cell #:coalton/cell)
                     (#:err #:coalton-linalg/errors))
-  (:export #:find-code #:reprove-code #:certify-code #:bounds-code #:analysis-code #:kept-loop
+  (:export #:find-code #:reprove-code #:certify-code #:proof-code #:bounds-code #:analysis-code #:kept-loop
            #:step-code #:step-loop #:refresh-code #:refresh-to-code #:refresh-loop
            #:support-code #:support-loop))
 (cl:in-package #:coalton-linalg/tests/rank-deficient-callers)
@@ -65,6 +65,15 @@
       ((rd:CertificateUnresolved) 3)
       ((rd:CertificateBadFloor) 4)
       ((rd:CertificateNothingKept) 5)))
+
+  (declare proof-code (rd:KeptRows -> UFix))
+  (define (proof-code kept)
+    "Exhaustively matched: no certificate stands 0; the bound was made by the inertia 1, by Cholesky 2, by the inverse 3."
+    (match (rd:certificate-proof kept)
+      ((rd:ProofNone) 0)
+      ((rd:ProofInertia) 1)
+      ((rd:ProofCholesky) 2)
+      ((rd:ProofInverse) 3)))
 
   (declare bounds-code (csc:Matrix * UFix * arr:LispArray F64 * arr:LispArray F64 * arr:LispArray F64 -> UFix))
   (define (bounds-code matrix steps work-columns work-rows out)

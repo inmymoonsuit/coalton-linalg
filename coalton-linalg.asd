@@ -1,6 +1,6 @@
 (asdf:defsystem "coalton-linalg"
   :description "A general-purpose numerical linear algebra library in Coalton: sparse and dense factorizations, least squares, eigenvalues and singular values, and iterative methods on an operator the caller applies."
-  :version "0.23.1"
+  :version "0.24.0"
   :license "MIT"
   :defsystem-depends-on ("coalton-asdf")
   :depends-on ("coalton")
@@ -13,14 +13,14 @@
   :components ((:module "src" :serial t
                 :components ((:ct-file "errors") (:ct-file "float") (:ct-file "numeric") (:ct-file "refinement")
                              (:ct-file "conjugate-gradient") (:ct-file "lsqr")
+                             (:module "dense" :serial t
+                              :components ((:ct-file "limits") (:ct-file "indefinite-ldlt")
+                                           (:ct-file "orthogonal") (:ct-file "jacobi")))
                              (:module "sparse" :serial t
                               :components ((:ct-file "csc") (:ct-file "limits") (:ct-file "ordering")
                                            (:ct-file "gram") (:ct-file "scaling") (:ct-file "augmented")
                                            (:ct-file "spd-ldlt") (:ct-file "dependent-rows") (:ct-file "lu")
-                                           (:ct-file "damped") (:ct-file "rank-deficient")))
-                             (:module "dense" :serial t
-                              :components ((:ct-file "limits") (:ct-file "indefinite-ldlt")
-                                           (:ct-file "orthogonal") (:ct-file "jacobi")))))))
+                                           (:ct-file "damped") (:ct-file "rank-deficient")))))))
 
 (asdf:defsystem "coalton-linalg/examples"
   :description "Runnable public-interface examples."
@@ -59,7 +59,7 @@
                              (:ct-file "cg-callers") (:file "cg")
                              (:ct-file "lsqr-callers") (:file "lsqr")
                              (:ct-file "damped-callers") (:file "damped")
-                             (:ct-file "rank-deficient-callers") (:static-file "kept-floor-case.sexp") (:file "rank-deficient")
+                             (:ct-file "rank-deficient-callers") (:static-file "kept-floor-case.sexp") (:static-file "kept-inverse-case.sexp") (:file "rank-deficient")
                              (:file "aliasing") (:file "scale-sweep") (:file "packages")
                              (:file "suite"))))
   :perform (asdf:test-op (operation system)
