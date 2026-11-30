@@ -2129,7 +2129,7 @@ none where the bound proved is true and every figure is what it is said to be."
          (places (coalton-linalg/sparse/rank-deficient::inverse-proof-places kept))
          (rows (coerce (rd-kept-rows kept m) 'vector)) (r (length rows))
          (failed '()))
-    (unless (and (= 9 (length figures)) (= r (length places)) (= (* r r) (length inverse)))
+    (unless (and (= 10 (length figures)) (= r (length places)) (= (* r r) (length inverse)))
       (return-from rd-inverse-replay (list "the third proof's storage is not of this kept set")))
     (let* ((proved (rational (aref figures 0))) (measured (rational (aref figures 1)))
            (magnitudes (rational (aref figures 2))) (product-rounding (rational (aref figures 3)))
@@ -2246,7 +2246,9 @@ proved is replayed exactly, and held by exact inertia where the order allows it.
     (loop :for n :from 12 :to 46
           :do (let* ((entries (rd-chain-entries n)) (matrix (csc-from-entries n n entries)) (a (dr-dense n n entries))
                      (kept (rd:analyze matrix)))
-                (assert (= 0 (rd-caller:find-code kept matrix 1d-3 1d-12)))
+                ;; Searched at a threshold of zero, which keeps every row: at any threshold above the smallest
+                ;; singular value a search takes a row out, since 0.26.0.
+                (assert (= 0 (rd-caller:find-code kept matrix 0d0 1d-12)))
                 (assert (= n (rd:kept-count kept)) () "A chain of ~D: ~D rows kept." n (rd:kept-count kept))
                 (incf cases)
                 (let ((code (rd-caller:certify-code kept 1d-30 1d-30)))
@@ -2276,7 +2278,7 @@ proved is replayed exactly, and held by exact inertia where the order allows it.
     (assert (>= unresolved 2) () "The premise: ~D cases were beyond the third proof." unresolved)
     ;; Steady state: a reproof and a certificate by the third proof allocate nothing.
     (let* ((entries (rd-chain-entries 30)) (matrix (csc-from-entries 30 30 entries)) (kept (rd:analyze matrix)))
-      (assert (= 0 (rd-caller:find-code kept matrix 1d-3 1d-12)))
+      (assert (= 0 (rd-caller:find-code kept matrix 0d0 1d-12)))
       (assert (= 0 (rd-caller:kept-loop kept matrix 1d-30 1d-30 1)))
       (assert (= 3 (rd-caller:proof-code kept)))
       (allocation-check "kept-rows-inverse-loop" (lambda () (assert (= 0 (rd-caller:kept-loop kept matrix 1d-30 1d-30 1))))))
@@ -2431,8 +2433,10 @@ certified at the consumer's floor after two exchanges, and not before."
         (assert (= 0 (rd-caller:find-code kept matrix threshold 1d-12)))
         (assert (and (= 161 (rd:kept-count kept)) (equal '(109 9 37) (rd-left-out kept))))
         (assert (> (rd-largest-entry kept) 2d4) () "The premise: the largest entry is ~E." (rd-largest-entry kept))
-        ;; Before: the floor is above the kept rows' smallest singular value, 2.70e-9.
-        (assert (= 3 (rd-caller:certify-code kept lower upper)))
+        ;; Before: the floor is above the kept rows' smallest singular value, 2.70e-9, and since 0.26.0 the
+        ;; certificate says so by name where it said that it could not resolve the floor.
+        (assert (= 2 (rd-caller:certify-code kept lower upper)))
+        (assert (< 2.70d-9 (rd:least-singular-lower-bound kept) (rd:least-singular-upper-bound kept) 2.71d-9))
         (assert (= 0 (rd-caller:exchange-code kept 2d0)))
         (assert (and (= 2 (rd:exchange-count kept)) (= 161 (rd:kept-count kept)) (equal '(36 9 163) (rd-left-out kept)))
                 () "The consumer's matrix: ~D exchanges, rows ~S left out." (rd:exchange-count kept) (rd-left-out kept))
@@ -2460,6 +2464,187 @@ certified at the consumer's floor after two exchanges, and not before."
         (assert (and (equal '(109 9 37) (rd-left-out kept)) (= 0 (rd:exchange-count kept))))))
     (format t "EXCHANGE-PASS cases=~D changed=~D exchanges=~D~%" cases changed exchanges)))
 
+(defun rd-rank-above (a threshold)
+  "How many singular values of a matrix of rationals exceed THRESHOLD, exactly: the positive eigenvalues of its Gram
+matrix less the threshold's square."
+  (values (exact-inertia (dr-gram-shifted a (expt (rational threshold) 2)))))
+
+(defun rd-upper-replay (a kept m n)
+  "The upper bound of the latest certificate's third proof, replayed in exact arithmetic from the vector it was
+measured with: the smallest singular value of the kept rows A is at most |A^T z| over |z| for any z. Returns the
+names of the relations that fail."
+  (let* ((figures (coalton-linalg/sparse/rank-deficient::inverse-proof-figures kept))
+         (work (coalton-linalg/sparse/rank-deficient::inverse-proof-vector kept))
+         (places (coalton-linalg/sparse/rank-deficient::inverse-proof-places kept))
+         (rows (coerce (rd-kept-rows kept m) 'vector)) (r (length rows)) (failed '()))
+    (unless (and (= 10 (length figures)) (= r (length places)) (= (* 2 r) (length work)))
+      (return-from rd-upper-replay (list "the third proof's storage is not of this kept set")))
+    (let* ((upper (rational (aref figures 9))) (down (rational (aref figures 8)))
+           (z (make-array r)) (norm 0) (product 0))
+      (dotimes (p r) (setf (aref z p) (rational (aref work (aref places p)))) (incf norm (expt (aref z p) 2)))
+      (dotimes (j n)
+        (incf product (expt (loop :for p :below r :sum (* (aref a (aref rows p) j) down (aref z p))) 2)))
+      (flet ((hold (name truth) (unless truth (push name failed))))
+        (hold "the vector is not zero" (> norm 0))
+        (hold "the upper bound is at least the quotient" (<= product (* upper upper norm)))
+        (hold "the upper bound in the caller's units"
+              (>= (rational (rd:least-singular-upper-bound kept)) (/ upper down)))
+        (hold "the lower bound is not above the upper"
+              (<= (rd:least-singular-lower-bound kept) (rd:least-singular-upper-bound kept)))))
+    (nreverse failed)))
+
+(defun rd-read-case (name)
+  (with-open-file (stream (asdf:system-relative-pathname "coalton-linalg" (format nil "tests/~A.sexp" name)))
+    (let ((*read-eval* nil)) (read stream))))
+
+(defun rd-no-vector-holds-a-row-left-out-p (kept)
+  (let ((out (rd-left-out kept)))
+    (dotimes (p (rd:left-out-count kept) t)
+      (let ((start (rd:multiplier-start kept p)))
+        (dotimes (e (rd:multiplier-count kept p))
+          (when (member (aref (rd:multiplier-rows kept) (+ start e)) out) (return-from rd-no-vector-holds-a-row-left-out-p nil)))))))
+
+(defun run-kept-reduction-tests ()
+  "The rows a search takes out after its own. A search keeps a row that is far enough from the rows kept before it,
+by distances it squares; so it can keep a row that depends on the others, below what the squares resolve, and it can
+keep rows that each clear the threshold while together they have a singular value below it. Where taking the row
+nearest the others out leaves a gap bound at most the threshold, the matrix has no more singular values above the
+threshold than the rows that remain, and the search takes it out. Where it does not, the search's set stands and the
+certificate says what the kept rows' smallest singular value is. Six matrices a consumer measured, and chains whose
+rank at a threshold is counted exactly."
+  ;; Chains: every row is at distance 1 or more from the rows before it, and the singular values fall by 2.4 a row.
+  (let ((cases 0) (reduced 0) (rows-taken 0))
+    (loop :for n :from 8 :to 20
+          :do (dolist (threshold '(1d-3 3d-5))
+                (let* ((entries (rd-chain-entries n)) (matrix (csc-from-entries n n entries)) (a (dr-dense n n entries))
+                       (kept (rd:analyze matrix)) (rank (rd-rank-above a threshold))
+                       (label (format nil "a chain of ~D at ~E" n threshold)))
+                  (incf cases)
+                  (assert (= 0 (rd:reduction-count kept)))
+                  (assert (= 0 (rd-caller:find-code kept matrix threshold 1d-12)))
+                  (when (plusp (rd:reduction-count kept)) (incf reduced) (incf rows-taken (rd:reduction-count kept)))
+                  (assert (= n (+ (rd:kept-count kept) (rd:reduction-count kept))) ()
+                          "~A: ~D kept and ~D taken out." label (rd:kept-count kept) (rd:reduction-count kept))
+                  ;; Never fewer than the rank: a row is taken out only where the gap bound stays at the threshold.
+                  (assert (>= (rd:kept-count kept) rank) () "~A: ~D rows kept, and the rank is ~D." label (rd:kept-count kept) rank)
+                  (assert (<= (rd:gap-bound kept) threshold) () "~A: a gap bound of ~E." label (rd:gap-bound kept))
+                  (assert (rd-no-vector-holds-a-row-left-out-p kept) () "~A: a vector holds a row left out." label)
+                  (rd-check-bounds label kept matrix a n)
+                  ;; Where the certificate is issued at the threshold the kept count is the rank, exactly.
+                  (let ((code (rd-caller:certify-code kept threshold threshold)))
+                    (cond
+                      ((= 0 code)
+                       (assert (= rank (rd:kept-count kept)) () "~A: certified with ~D rows, and the rank is ~D." label
+                               (rd:kept-count kept) rank)
+                       (assert (rd-proved-p a kept n (rd:proved-lower-bound kept))))
+                      (t
+                       ;; Not certified: the kept rows have a singular value the threshold is not below, exactly,
+                       ;; where the certificate says so by name.
+                       (when (= 2 code)
+                         (assert (not (rd-proved-p a kept n threshold)) () "~A: refused, and every singular value exceeds the threshold." label))))
+                    ;; Whatever the outcome, what the third proof measured brackets the smallest singular value.
+                    (when (>= (rd:least-singular-upper-bound kept) 0d0)
+                      (let ((failed (rd-upper-replay a kept n n)))
+                        (assert (null failed) () "~A, the upper bound replayed exactly: ~{~A~^; ~}." label failed))
+                      (when (< (rd:least-singular-upper-bound kept) sb-ext:double-float-positive-infinity)
+                        (assert (not (rd-proved-p a kept n (rd:least-singular-upper-bound kept))) ()
+                                "~A: every kept singular value exceeds the upper bound ~E." label
+                                (rd:least-singular-upper-bound kept)))
+                      (when (plusp (rd:least-singular-lower-bound kept))
+                        (assert (rd-proved-p a kept n (rd:least-singular-lower-bound kept))))))
+                  ;; A threshold of zero takes nothing out, as before.
+                  (assert (= 0 (rd-caller:find-code kept matrix 0d0 1d-12)))
+                  (assert (and (= n (rd:kept-count kept)) (= 0 (rd:reduction-count kept)))))))
+    (assert (>= reduced 15) () "The premise: ~D of ~D chains had rows taken out." reduced cases)
+    ;; Two chains side by side have two singular values below the threshold, and two rows are taken out, one at
+    ;; a time; three have three.
+    (dolist (sizes '((12 14) (10 13 16)))
+      (let* ((n (reduce #'+ sizes))
+             (entries (let ((offset 0) (all '()))
+                        (dolist (size sizes all)
+                          (setf all (append all (loop :for (i j v) :in (rd-chain-entries size) :collect (list (+ i offset) (+ j offset) v))))
+                          (incf offset size))))
+             (matrix (csc-from-entries n n entries)) (a (dr-dense n n entries)) (kept (rd:analyze matrix))
+             (rank (rd-rank-above a 1d-3)) (label (format nil "chains of ~S" sizes)))
+        (assert (= rank (- n (length sizes))) () "The premise: ~A has rank ~D at the threshold." label rank)
+        (assert (= 0 (rd-caller:find-code kept matrix 1d-3 1d-12)))
+        (assert (and (= (length sizes) (rd:reduction-count kept)) (= rank (rd:kept-count kept))) ()
+                "~A: ~D rows taken out, ~D kept." label (rd:reduction-count kept) (rd:kept-count kept))
+        (assert (and (<= (rd:gap-bound kept) 1d-3) (rd-no-vector-holds-a-row-left-out-p kept)))
+        (rd-check-bounds label kept matrix a n)
+        (assert (= 0 (rd-caller:certify-code kept 1d-3 1d-3)))
+        (assert (rd-proved-p a kept n (rd:proved-lower-bound kept)))))
+    ;; Steady state on a reduced set: a reproof and a certificate allocate nothing.
+    (let* ((entries (rd-chain-entries 12)) (matrix (csc-from-entries 12 12 entries)) (kept (rd:analyze matrix)))
+      (assert (= 0 (rd-caller:find-code kept matrix 1d-3 1d-12)))
+      (assert (plusp (rd:reduction-count kept)))
+      (assert (= 0 (rd-caller:kept-loop kept matrix 1d-3 1d-3 1)))
+      (allocation-check "kept-rows-reduced-loop" (lambda () (assert (= 0 (rd-caller:kept-loop kept matrix 1d-3 1d-3 1))))))
+    ;; The consumer's matrices. FLOOR is relative to the largest singular value's bounds; the gate is on the step's
+    ;; bound times the upper of them.
+    (flet ((run (name relative exchange)
+             (let* ((case (rd-read-case name)) (m (getf case :rows)) (n (getf case :columns)) (entries (getf case :entries))
+                    (matrix (csc-from-entries m n entries)) (a (dr-dense m n entries)) (kept (rd:analyze matrix))
+                    (residual (coerce (getf case :residual) '(simple-array double-float (*))))
+                    (bounds (zeros 2)) (out (zeros n)))
+               (assert (= 0 (rd-caller:bounds-code matrix 30 (zeros n) (zeros m) bounds)))
+               (let ((lower (* relative (aref bounds 0))) (upper (* relative (aref bounds 1))))
+                 (assert (= 0 (rd-caller:find-code kept matrix upper 1d-12)))
+                 (assert (<= (rd:kept-count kept) n) () "~A: ~D rows kept of ~D columns." name (rd:kept-count kept) n)
+                 (let ((taken (rd:reduction-count kept)))
+                   (assert (rd-no-vector-holds-a-row-left-out-p kept))
+                   (rd-check-bounds name kept matrix a m)
+                   (when exchange (assert (= 0 (rd-caller:exchange-code kept 2d0))))
+                   (let* ((code (rd-caller:certify-code kept lower upper))
+                          (step (if (= 0 code) (rd-caller:step-code kept residual out) -1)))
+                     (when (= 3 (rd-caller:proof-code kept))
+                       (let ((failed (rd-inverse-replay a kept m n)))
+                         (assert (null failed) () "~A, replayed exactly: ~{~A~^; ~}." name failed)))
+                     (when (>= (rd:least-singular-upper-bound kept) 0d0)
+                       (let ((failed (rd-upper-replay a kept m n)))
+                         (assert (null failed) () "~A, the upper bound replayed exactly: ~{~A~^; ~}." name failed)))
+                     (list :kept (rd:kept-count kept) :taken taken :code code :proof (rd-caller:proof-code kept)
+                           :gap (/ (rd:gap-bound kept) upper)
+                           :low (/ (rd:least-singular-lower-bound kept) upper) :high (/ (rd:least-singular-upper-bound kept) upper)
+                           :step step :gate (if (= 0 step) (* (aref bounds 1) (rd:step-bound kept)) -1d0))))))))
+      ;; A dependent row kept below what the squares resolve, 162 rows of 161 columns: taken out, and then certified
+      ;; and stepped within the gate.
+      (let ((got (run "kept-stop-11" 2d-8 nil)))
+        (assert (and (= 161 (getf got :kept)) (= 1 (getf got :taken)) (= 0 (getf got :code)) (= 0 (getf got :step))
+                     (<= (getf got :gate) 7.8125d-11))
+                () "The consumer's eleventh: ~S." got))
+      (let ((got (run "kept-stop-12" 2d-8 t)))
+        (assert (and (= 161 (getf got :kept)) (= 1 (getf got :taken)) (= 0 (getf got :code)) (= 0 (getf got :step))
+                     (<= (getf got :gate) 7.8125d-11))
+                () "The consumer's twelfth, exchanged: ~S." got))
+      ;; A singular value just below the floor and nothing provable about it by leaving a row out: with the nearest
+      ;; row out the gap bound would be above the floor. The search's set stands, and the certificate says, by name
+      ;; and with both bounds within a hundredth of each other, that a kept singular value is under the floor.
+      (let ((got (run "kept-stop-14" 2d-8 t)))
+        (assert (and (= 161 (getf got :kept)) (= 0 (getf got :taken)) (= 2 (getf got :code))
+                     (< 0.76d0 (getf got :low) (getf got :high) 0.78d0) (< (getf got :high) (* 1.01d0 (getf got :low))))
+                () "The consumer's fourteenth, exchanged: ~S." got))
+      (let ((got (run "kept-stop-17" 2d-8 t)))
+        (assert (and (= 161 (getf got :kept)) (= 0 (getf got :taken)) (= 2 (getf got :code))
+                     (< 0.7d0 (getf got :low) (getf got :high) 0.85d0))
+                () "The consumer's seventeenth, exchanged: ~S." got))
+      ;; A gap bound just under the floor and kept rows just over it: certified, and the step's bound says how far a
+      ;; step on rows that near the floor is from the truncated matrix's.
+      (let ((got (run "kept-stop-16" 2d-8 t)))
+        (assert (and (= 160 (getf got :kept)) (= 0 (getf got :taken)) (= 0 (getf got :code)) (= 3 (getf got :proof))
+                     (< 0.9d0 (getf got :gap) 1d0) (< 1.6d0 (getf got :low) (getf got :high) 1.63d0)
+                     (= 0 (getf got :step)) (< 1d-6 (getf got :gate) 1d-1))
+                () "The consumer's sixteenth, exchanged: ~S." got))
+      ;; Rows that each clear the threshold and together do not: one taken out, 158 kept, certified.
+      (let ((got (run "kept-reading-case" 1d-6 nil)))
+        (assert (and (= 158 (getf got :kept)) (= 1 (getf got :taken)) (= 0 (getf got :code)) (< (getf got :gap) 0.1d0))
+                () "The consumer's reading: ~S." got))
+      ;; The matrix of Batch 24: the count is right and the rows are poorly conditioned, which is the exchange's
+      ;; matter. Nothing is taken out.
+      (let ((got (run "kept-inverse-case" 2d-8 nil)))
+        (assert (and (= 161 (getf got :kept)) (= 0 (getf got :taken))) () "The matrix of Batch 24: ~S." got)))
+    (format t "KEPT-REDUCTION-PASS chains=~D reduced=~D rows-taken=~D~%" cases reduced rows-taken)))
+
 (defun run-rank-deficient-tests ()
   (run-rank-deficient-exact-tests)
   (run-rank-deficient-reprove-tests)
@@ -2479,5 +2664,6 @@ certified at the consumer's floor after two exchanges, and not before."
   (run-certify-reach-tests)
   (run-certify-inverse-tests)
   (run-exchange-tests)
+  (run-kept-reduction-tests)
   (run-rank-deficient-encapsulation-tests)
   (format t "RANK-DEFICIENT-TESTS-PASS~%"))

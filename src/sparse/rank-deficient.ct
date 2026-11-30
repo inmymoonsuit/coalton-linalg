@@ -27,6 +27,7 @@
            #:CertificateUnresolved #:CertificateBadFloor #:CertificateNothingKept
            #:certify! #:certified? #:proved-lower-bound
            #:CertificateProof #:ProofNone #:ProofInertia #:ProofCholesky #:ProofInverse #:certificate-proof
+           #:least-singular-lower-bound #:least-singular-upper-bound #:reduction-count
            #:StepStatus #:StepTaken #:StepNoCertificate #:StepBadSize #:StepNonFiniteRhs #:StepFactorRefused
            #:StepBoundNotReached #:StepNonFiniteResult
            #:step! #:step-taken? #:step-solve-bound #:step-bound #:step-corrections #:correction-limit
@@ -103,7 +104,9 @@
     (places (arr:LispArray UFix))
     (longest UFix)
     (figures (arr:LispArray F64))
-    (scratch (arr:LispArray F64)))
+    (scratch (arr:LispArray F64))
+    (extent (arr:LispArray UFix))
+    (work (arr:LispArray F64)))
 
   (define-struct KeptStorage
     "Owns the search, a copy of the pattern by rows, the kept vectors, and what the certificate factors."
@@ -178,7 +181,7 @@
     FindBadDrop
     "The drop tolerance was not above 0 and below 1; nothing stands."
     FindVectorRefused
-    "The vector of a row left out could not be computed; nothing stands.")
+    "The vector of a row left out could not be computed, or more rows than the matrix has columns were kept and the handle's budget does not hold what takes them out; nothing stands.")
 
   (derive Eq)
   (repr :enum)
@@ -245,14 +248,16 @@
   ;; [2] the gap bound of the standing vectors, in the divided matrix's units; [3] the lower bound
   ;; the latest certificate proved, in the caller's units, or -1; [4] the bound a ladder starts
   ;; from next time, in the divided units, or 0; [5] the drop tolerance the standing vectors were
-  ;; stored with.
+  ;; stored with; [6] a bound on the vectors' images in the kept rows; [7] a lower and [8] an upper
+  ;; bound on the kept rows' smallest singular value as the latest certificate's third proof
+  ;; measured them, in the caller's units, or -1.
   ;;
   ;; The state array: [0] 1 when a kept set and its vectors stand; [1] the rows left out; [2] 1
   ;; when the bounds stand for the values held; [3] 1 when a certificate stands; [4] 1 when the
   ;; factor the symbolic analysis holds is the solve's, for the standing certificate; [5] 1 when a
   ;; step stands; [6] 1 when the supports stand classed; [7] which proof made the latest certificate's
   ;; bound: 1 the inertia of the augmented matrix, 2 Cholesky on the Gram matrix, 3 the inverse;
-  ;; [8] the exchanges made since the search.
+  ;; [8] the exchanges made since the search; [9] the rows the search took out after its own.
   ;;
   ;; The notes: [0] the vector and [1] the entry the latest classing could not decide, the row
   ;; count and 0 when there was none; [2] the dependent sets it found.
@@ -298,11 +303,13 @@
         (arr:set! row-positions at q)
         (arr:set! cursor i (+ (arr:aref cursor i) 1))))
     ;; No certificate has proved a bound yet.
-    (let scale = (arr:make 7 0.0d0))
+    (let scale = (arr:make 9 0.0d0))
     (arr:set! scale 3 -1.0d0)
+    (arr:set! scale 7 -1.0d0)
+    (arr:set! scale 8 -1.0d0)
     (MkKeptRows
      (KeptStorage m n maximum-entries analysis column-starts row-indices row-starts row-columns row-positions
-                  (arr:make entry-total 0.0d0) scale (arr:make 9 (the UFix 0))
+                  (arr:make entry-total 0.0d0) scale (arr:make 10 (the UFix 0))
                   (arr:make m (the UFix 1)) (arr:make (+ m 1) (the UFix 0))
                   (cell:new (arr:make 0 (the UFix 0))) (cell:new (arr:make 0 0.0d0))
                   (arr:make m -1.0d0) (arr:make m 0.0d0)
@@ -702,6 +709,8 @@
     (arr:set! st 3 0)
     (withdraw-step! st)
     (arr:set! (.scale s) 3 -1.0d0)
+    (arr:set! (.scale s) 7 -1.0d0)
+    (arr:set! (.scale s) 8 -1.0d0)
     (arr:set! (.scale s) 4 0.0d0)
     (unless (and (> drop 0.0d0) (< drop 1.0d0)) (return FindBadDrop))
     (arr:set! (.scale s) 5 drop)
@@ -758,6 +767,9 @@
     (arr:set! st 1 d)
     (unless (prove-bounds! s) (return FindNonFinite))
     (build-kept! s)
+    ;; The rows the search kept that can be shown to be beyond the rank at the threshold.
+    (unless (reduce-kept! s threshold) (return FindNonFinite))
+    (when (> (- m (arr:aref st 1)) (.columns s)) (return FindVectorRefused))
     (arr:set! st 0 1)
     (arr:set! st 2 1)
     FindFound)
@@ -774,6 +786,8 @@
     (arr:set! st 3 0)
     (withdraw-step! st)
     (arr:set! (.scale s) 3 -1.0d0)
+    (arr:set! (.scale s) 7 -1.0d0)
+    (arr:set! (.scale s) 8 -1.0d0)
     (take-values! s matrix)
     (unless (prove-bounds! s) (return ReproveNonFinite))
     (arr:set! st 2 1)
@@ -834,6 +848,8 @@
          (arr:set! st 3 0)
          (withdraw-step! st)
          (arr:set! (.scale s) 3 -1.0d0)
+    (arr:set! (.scale s) 7 -1.0d0)
+    (arr:set! (.scale s) 8 -1.0d0)
          (arr:set! (.scale s) 4 0.0d0)
          (cell:write! filled 0)
          (arr:set! fresh-starts 0 0)
@@ -1233,7 +1249,7 @@
 
   (declare inverse-proof! (KeptStorage -> Optional InverseProof))
   (define (inverse-proof! s)
-    "The third proof's storage for the standing kept set, made at the first call that needs it: a dense QR of the kept rows' transpose and two dense arrays, each under the handle's entry budget. None where the budget does not hold them, where the kept rows outnumber the columns, and where no kept set stands."
+    "The third proof's storage for the standing kept set, made at the first call that needs it: a dense QR of the kept rows' transpose and two dense arrays, each under the handle's entry budget. None where the budget does not hold them and where no kept set stands. The extent array: [0] the leading columns of the triangle that were inverted, the kept count where the whole inverse stands; [1] the pivot position a search would take out; [2] 1 when the factorization ran."
     (match (cell:read (.inverse-proof s))
       ((Some held) (Some held))
       ((None)
@@ -1243,21 +1259,20 @@
           (let n = (csc:column-count pattern))
           (let r = (csc:row-count pattern))
           (let made =
-            (if (> r n)
-                None
-                (catch
-                    (progn
-                      (let decomposition = (qr:make-decomposition-with-limit n r (.limit s)))
-                      (let pointers = (csc:column-pointers pattern))
-                      (let longest = (cell:new (the UFix 0)))
-                      (for ((j 0 (+ j 1))) :while (< j n)
-                        (let count = (- (arr:aref pointers (+ j 1)) (arr:aref pointers j)))
-                        (when (> count (cell:read longest)) (cell:write! longest count)))
-                      (Some (InverseProof pointers (csc:row-indices pattern) decomposition
-                                          (arr:make (* n r) 0.0d0) (arr:make (* r r) 0.0d0)
-                                          (arr:make r (the UFix 0)) (cell:read longest) (arr:make 9 0.0d0)
-                                          (arr:make 6 0.0d0))))
-                  (_ None))))
+            (catch
+                (progn
+                  (let decomposition = (qr:make-decomposition-with-limit n r (.limit s)))
+                  (let pointers = (csc:column-pointers pattern))
+                  (let longest = (cell:new (the UFix 0)))
+                  (for ((j 0 (+ j 1))) :while (< j n)
+                    (let count = (- (arr:aref pointers (+ j 1)) (arr:aref pointers j)))
+                    (when (> count (cell:read longest)) (cell:write! longest count)))
+                  (let width = (min r n))
+                  (Some (InverseProof pointers (csc:row-indices pattern) decomposition
+                                      (arr:make (* n r) 0.0d0) (arr:make (* width width) 0.0d0)
+                                      (arr:make r (the UFix 0)) (cell:read longest) (arr:make 10 0.0d0)
+                                      (arr:make 6 0.0d0) (arr:make 3 (the UFix 0)) (arr:make (* 2 r) 0.0d0))))
+              (_ None)))
           (cell:write! (.inverse-proof s) made)
           made)))))
 
@@ -1277,6 +1292,10 @@
     (let values = (cell:read (.kept-values s)))
     (let n = (- (arr:length pointers) 1))
     (let r = (arr:length places))
+    (let width = (min r n))
+    (let extent = (.extent proof))
+    (arr:set! extent 0 0)
+    (arr:set! extent 2 0)
     ;; The transpose, a kept row a column.
     (for ((q 0 (+ q 1))) :while (< q (arr:length dense))
       (arr:set! dense q 0.0d0))
@@ -1288,9 +1307,12 @@
       (let order = (qr:factor-permutation (.decomposition proof)))
       (for ((k 0 (+ k 1))) :while (< k r)
         (arr:set! places (arr:aref order k) k))
-      ;; The inverse of the triangle, a column at a time from the columns before it.
+      (arr:set! extent 2 1)
+      ;; The inverse of the triangle, a column at a time from the columns before it: of its
+      ;; leading square where the kept rows outnumber the columns, and as far as the first pivot
+      ;; that is zero.
       (let sound = (cell:new True))
-      (for ((j 0 (+ j 1))) :while (and (< j r) (cell:read sound))
+      (for ((j 0 (+ j 1))) :while (and (< j width) (cell:read sound))
         (let pivot = (arr:aref triangle (+ j (* j n))))
         (cond
           ((== pivot 0.0d0) (cell:write! sound False) (values))
@@ -1300,10 +1322,11 @@
              (arr:set! scratch 0 0.0d0)
              (for ((k i (+ k 1))) :while (< k j)
                (arr:set! scratch 0 (+ (arr:aref scratch 0)
-                                   (* (arr:aref inverse (+ i (* k r))) (arr:aref triangle (+ k (* j n)))))))
-             (arr:set! inverse (+ i (* j r)) (- 0.0d0 (* (arr:aref scratch 0) reciprocal))))
-           (arr:set! inverse (+ j (* j r)) reciprocal))))
-      (when (cell:read sound)
+                                   (* (arr:aref inverse (+ i (* k width))) (arr:aref triangle (+ k (* j n)))))))
+             (arr:set! inverse (+ i (* j width)) (- 0.0d0 (* (arr:aref scratch 0) reciprocal))))
+           (arr:set! inverse (+ j (* j width)) reciprocal)
+           (arr:set! extent 0 (+ j 1)))))
+      (when (and (cell:read sound) (<= r n))
         ;; The Frobenius norm of the inverse, upward.
         (arr:set! scratch 2 0.0d0)
         (for ((j 0 (+ j 1))) :while (< j r)
@@ -1380,6 +1403,301 @@
           (when (finite? proved)
             (arr:set! figures 0 proved))))))
 
+  (declare longest-inverse-row! (InverseProof -> Void))
+  (define (longest-inverse-row! proof)
+    "With the whole inverse standing: leave in extent[1] the pivot position whose row of the inverse is longest. Its reciprocal length is that kept row's distance from the others, the least of any."
+    (let inverse = (.inverse proof))
+    (let scratch = (.scratch proof))
+    (let extent = (.extent proof))
+    (let r = (arr:aref extent 0))
+    (arr:set! scratch 0 -1.0d0)
+    (for ((i 0 (+ i 1))) :while (< i r)
+      (arr:set! scratch 1 0.0d0)
+      (for ((j i (+ j 1))) :while (< j r)
+        (let v = (arr:aref inverse (+ i (* j r))))
+        (arr:set! scratch 1 (+ (arr:aref scratch 1) (* v v))))
+      (when (> (arr:aref scratch 1) (arr:aref scratch 0))
+        (arr:set! scratch 0 (arr:aref scratch 1))
+        (arr:set! extent 1 i))))
+
+  (declare least-upper! (KeptStorage * InverseProof -> Void))
+  (define (least-upper! s proof)
+    "After inverse-bound!: write into the proof's figures[9] an upper bound on the smallest singular value of the kept rows A, divided, or infinity where the whole inverse does not stand. For any vector z that value is at most |A^T z| over |z|. z is three steps of the power method on X X^T from the unit vector at the longest row of X, kept in the first half of the work array in the pivot order, and the quotient is formed with the product's rounding added and the norm's taken off."
+    (let figures = (.figures proof))
+    (arr:set! figures 9 math:infinity)
+    (let extent = (.extent proof))
+    (let places = (.places proof))
+    (let r = (arr:length places))
+    (when (and (> r 0) (== (arr:aref extent 0) r) (== (arr:aref extent 2) 1))
+      (let inverse = (.inverse proof))
+      (let scratch = (.scratch proof))
+      (let work = (.work proof))
+      (let pointers = (.pointers proof))
+      (let rows = (.rows proof))
+      (let values = (cell:read (.kept-values s)))
+      (let n = (- (arr:length pointers) 1))
+      (longest-inverse-row! proof)
+      (for ((i 0 (+ i 1))) :while (< i r)
+        (arr:set! work i 0.0d0))
+      (arr:set! work (arr:aref extent 1) 1.0d0)
+      (for ((step 0 (+ step 1))) :while (< step 3)
+        ;; t = X^T z, then z = X t, then z over its largest entry.
+        (for ((j 0 (+ j 1))) :while (< j r)
+          (arr:set! scratch 0 0.0d0)
+          (for ((i 0 (+ i 1))) :while (<= i j)
+            (arr:set! scratch 0 (+ (arr:aref scratch 0) (* (arr:aref inverse (+ i (* j r))) (arr:aref work i)))))
+          (arr:set! work (+ r j) (arr:aref scratch 0)))
+        (arr:set! scratch 1 0.0d0)
+        (for ((i 0 (+ i 1))) :while (< i r)
+          (arr:set! scratch 0 0.0d0)
+          (for ((j i (+ j 1))) :while (< j r)
+            (arr:set! scratch 0 (+ (arr:aref scratch 0) (* (arr:aref inverse (+ i (* j r))) (arr:aref work (+ r j))))))
+          (arr:set! work i (arr:aref scratch 0))
+          (when (> (abs (arr:aref scratch 0)) (arr:aref scratch 1)) (arr:set! scratch 1 (abs (arr:aref scratch 0)))))
+        (let largest = (arr:aref scratch 1))
+        (when (and (finite? largest) (> largest 0.0d0))
+          (for ((i 0 (+ i 1))) :while (< i r)
+            (arr:set! work i (/ (arr:aref work i) largest)))))
+      ;; |A^T z|, a column of A at a time: each entry within gamma of the sum of its terms'
+      ;; magnitudes, as the product of the proof is.
+      (let gamma = (rounding (+ (.longest proof) 2)))
+      (let slack = (* (fp:count->float (+ (.longest proof) 1)) fp:least-positive))
+      (arr:set! scratch 2 0.0d0)
+      (for ((i 0 (+ i 1))) :while (< i n)
+        (arr:set! scratch 0 0.0d0)
+        (arr:set! scratch 1 0.0d0)
+        (for ((q (arr:aref pointers i) (+ q 1))) :while (< q (arr:aref pointers (+ i 1)))
+          (let term = (* (arr:aref values q) (arr:aref work (arr:aref places (arr:aref rows q)))))
+          (arr:set! scratch 0 (+ (arr:aref scratch 0) term))
+          (arr:set! scratch 1 (+ (arr:aref scratch 1) (abs term))))
+        (let entry = (* (+ 1.0d0 (* 4.0d0 fp:unit-roundoff))
+                        (+ (+ (abs (arr:aref scratch 0)) (* (* gamma (+ 1.0d0 (* 2.0d0 gamma))) (arr:aref scratch 1)))
+                           slack)))
+        (arr:set! scratch 2 (+ (arr:aref scratch 2) (* entry entry))))
+      (arr:set! scratch 3 0.0d0)
+      (for ((i 0 (+ i 1))) :while (< i r)
+        (arr:set! scratch 3 (+ (arr:aref scratch 3) (* (arr:aref work i) (arr:aref work i)))))
+      (let columns = (fp:count->float n))
+      (let order = (fp:count->float r))
+      (let above = (* (+ 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ columns 2.0d0)))
+                      (+ (arr:aref scratch 2) (* columns fp:least-positive))))
+      (let below = (* (- 1.0d0 (* (* 2.0d0 fp:unit-roundoff) (+ order 2.0d0)))
+                      (- (arr:aref scratch 3) (* order fp:least-positive))))
+      (when (and (finite? above) (> below 0.0d0))
+        (let quotient = (* (+ 1.0d0 (* 8.0d0 fp:unit-roundoff)) (math:sqrt (/ above below))))
+        (when (finite? quotient)
+          (arr:set! figures 9 quotient)))))
+
+  (declare candidate! (InverseProof -> Void))
+  (define (candidate! proof)
+    "After inverse-bound! with the factorization run: the kept row a search would take out, its pivot position into extent[1], its vector over the kept rows into the first half of the work array in the pivot order, 1 at its own place, and into scratch[1] an estimate of how far the row is from the others. Where the whole inverse stands it is the row nearest the span of the others. Where it does not, the kept rows outnumbering the columns or a pivot being zero, it is the first row the factorization found in the span of the rows before it."
+    (let inverse = (.inverse proof))
+    (let scratch = (.scratch proof))
+    (let extent = (.extent proof))
+    (let work = (.work proof))
+    (let r = (arr:length (.places proof)))
+    (let n = (- (arr:length (.pointers proof)) 1))
+    (let width = (min r n))
+    (let reached = (arr:aref extent 0))
+    (for ((i 0 (+ i 1))) :while (< i r)
+      (arr:set! work i 0.0d0))
+    (cond
+      ((== reached r)
+       (longest-inverse-row! proof)
+       (let k = (arr:aref extent 1))
+       (let square = (arr:aref scratch 0))
+       ;; X times its own row k, over that row's squared length.
+       (for ((i 0 (+ i 1))) :while (< i r)
+         (arr:set! scratch 2 0.0d0)
+         (for ((j (max i k) (+ j 1))) :while (< j r)
+           (arr:set! scratch 2 (+ (arr:aref scratch 2)
+                                  (* (arr:aref inverse (+ i (* j r))) (arr:aref inverse (+ k (* j r)))))))
+         (arr:set! work i (/ (arr:aref scratch 2) square)))
+       (arr:set! work k 1.0d0)
+       (arr:set! scratch 1 (/ 1.0d0 (math:sqrt square)))
+       (values))
+      (True
+       ;; Column reached of the triangle, solved against the columns before it.
+       (let triangle = (qr:factor-work (.decomposition proof)))
+       (for ((i 0 (+ i 1))) :while (< i reached)
+         (arr:set! scratch 2 0.0d0)
+         (for ((j i (+ j 1))) :while (< j reached)
+           (arr:set! scratch 2 (+ (arr:aref scratch 2)
+                                  (* (arr:aref inverse (+ i (* j width))) (arr:aref triangle (+ j (* reached n)))))))
+         (arr:set! work i (- 0.0d0 (arr:aref scratch 2))))
+       (arr:set! work reached 1.0d0)
+       (arr:set! extent 1 reached)
+       (arr:set! scratch 1 (if (< reached n) (abs (arr:aref triangle (+ reached (* reached n)))) 0.0d0))
+       (values))))
+
+  (declare take-kept-values! (KeptStorage -> Void))
+  (define (take-kept-values! s)
+    "The kept rows' values, divided, in their own stored order."
+    (let positions = (cell:read (.kept-positions s)))
+    (let values = (cell:read (.kept-values s)))
+    (for ((q 0 (+ q 1))) :while (< q (arr:length positions))
+      (arr:set! values q (arr:aref (.entries s) (arr:aref positions q)))))
+
+  (declare store-vector! (KeptStorage * UFix * cell:Cell UFix -> Boolean))
+  (define (store-vector! s position filled)
+    "Append the buffer, a vector by rows, to the spare vectors as the vector at a position: its entries that reach the drop tolerance times its largest. False when an entry is not finite."
+    (let m = (.rows s))
+    (let buffer = (.buffer s))
+    (let drop = (arr:aref (.scale s) 5))
+    (let largest = (cell:new 0.0d0))
+    (let sound = (cell:new True))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (let size = (abs (arr:aref buffer i)))
+      (unless (finite? size) (cell:write! sound False))
+      (when (> size (cell:read largest)) (cell:write! largest size)))
+    (let cutoff = (* drop (cell:read largest)))
+    (let wanted = (cell:new (the UFix 0)))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (when (and (/= (arr:aref buffer i) 0.0d0) (>= (abs (arr:aref buffer i)) cutoff))
+        (cell:write! wanted (+ (cell:read wanted) 1))))
+    (grow-vectors! (.spare-rows s) (.spare-values s) (cell:read filled) (+ (cell:read filled) (cell:read wanted)))
+    (let fresh-rows = (cell:read (.spare-rows s)))
+    (let fresh-values = (cell:read (.spare-values s)))
+    (for ((i 0 (+ i 1))) :while (< i m)
+      (when (and (/= (arr:aref buffer i) 0.0d0) (>= (abs (arr:aref buffer i)) cutoff))
+        (arr:set! fresh-rows (cell:read filled) i)
+        (arr:set! fresh-values (cell:read filled) (arr:aref buffer i))
+        (cell:write! filled (+ (cell:read filled) 1))))
+    (arr:set! (.spare-starts s) (+ position 1) (cell:read filled))
+    (cell:read sound))
+
+  (declare reduce-kept! (KeptStorage * F64 -> Boolean))
+  (define (reduce-kept! s threshold)
+    "After a search, with the bounds proved and the kept rows analyzed: take out of the kept set the rows that can be shown to be beyond the rank at the threshold. While the kept rows are not proved to have every singular value above the threshold, the kept row nearest the span of the others is the candidate, with its vector over them; it is taken out where the gap bound with it out would still be at most the threshold, which proves the matrix has no more singular values above the threshold than the rows that remain, and it is always taken out where the kept rows outnumber the columns. Otherwise the kept set stands as the search left it: its rows are few enough, and whether they are well enough conditioned is the certificate's question. Each row taken out has every bound proved again. The state's [9] counts them. False when a bound was not finite."
+    (let st = (.state s))
+    (let m = (.rows s))
+    (let n = (.columns s))
+    (let target = (* threshold (arr:aref (.scale s) 1)))
+    (let able = (and (finite? target) (> target 0.0d0)))
+    (let left = (.left s))
+    (let flags = (.flags s))
+    (let buffer = (.buffer s))
+    (let bounds = (.bounds s))
+    (let starts = (.vector-starts s))
+    (let fresh-starts = (.spare-starts s))
+    (let image = (arr:make m 0.0d0))
+    (let taken = (cell:new (the UFix 0)))
+    (let going = (cell:new True))
+    (let sound = (cell:new True))
+    (let filled = (cell:new (the UFix 0)))
+    (let total = (arr:make 1 0.0d0))
+    (for () :while (and (cell:read going) (cell:read sound) (< (cell:read taken) m))
+      (let d = (arr:aref st 1))
+      (let r = (- m d))
+      (cond
+        ((or (== r 0) (not (or able (> r n))))
+         (cell:write! going False)
+         (values))
+        (True
+         (take-kept-values! s)
+         (let proved =
+           (and able (<= r n)
+                (match (cell:read (.plan s))
+                  ((None) False)
+                  ((Some plan)
+                   (match (cell:read (.symbolic s))
+                     ((None) False)
+                     ((Some symbolic) (== (try-floor! s plan symbolic target) 0)))))))
+         (cond
+           (proved
+            (cell:write! going False)
+            (values))
+           (True
+            (match (inverse-proof! s)
+              ((None)
+               (cell:write! going False)
+               (values))
+              ((Some proof)
+               (inverse-bound! s proof)
+               (cond
+                 ((or (/= (arr:aref (.extent proof) 2) 1)
+                      (and able (>= (arr:aref (.figures proof) 0) target)))
+                  (cell:write! going False)
+                  (values))
+                 (True
+                  (candidate! proof)
+                  (let order = (qr:factor-permutation (.decomposition proof)))
+                  (let work = (.work proof))
+                  (let distance = (arr:aref (.scratch proof) 1))
+                  ;; The kept rows by their own numbers, and the candidate's vector by rows.
+                  (let rows-of = (arr:make r (the UFix 0)))
+                  (let next = (cell:new (the UFix 0)))
+                  (for ((i 0 (+ i 1))) :while (< i m)
+                    (arr:set! image i 0.0d0)
+                    (when (== (arr:aref flags i) 1)
+                      (arr:set! rows-of (cell:read next) i)
+                      (cell:write! next (+ (cell:read next) 1))))
+                  (for ((k 0 (+ k 1))) :while (< k r)
+                    (arr:set! image (arr:aref rows-of (arr:aref order k)) (arr:aref work k)))
+                  (let gone = (arr:aref rows-of (arr:aref order (arr:aref (.extent proof) 1))))
+                  (arr:set! image gone 0.0d0)
+                  ;; What the gap bound would be with the row out: its own distance, and every
+                  ;; vector that holds it further off by its entry there times that distance.
+                  (let rows = (cell:read (.vector-rows s)))
+                  (let values = (cell:read (.vector-values s)))
+                  (arr:set! total 0 (* distance distance))
+                  (for ((p 0 (+ p 1))) :while (< p d)
+                    (let reach = (cell:new 0.0d0))
+                    (for ((e (arr:aref starts p) (+ e 1))) :while (< e (arr:aref starts (+ p 1)))
+                      (when (== (arr:aref rows e) gone) (cell:write! reach (abs (arr:aref values e)))))
+                    (let off = (+ (arr:aref bounds p) (* (cell:read reach) distance)))
+                    (arr:set! total 0 (+ (arr:aref total 0) (* off off))))
+                  (let expected = (math:sqrt (arr:aref total 0)))
+                  (cond
+                    ((not (finite? expected))
+                     (cell:write! sound False)
+                     (values))
+                    ((not (or (> r n) (<= expected target)))
+                     (cell:write! going False)
+                     (values))
+                    (True
+                     ;; Every vector that holds the row has its multiple of the row's vector
+                     ;; taken from it, and the row's vector is the last.
+                     (arr:set! st 2 0)
+                     (cell:write! filled 0)
+                     (arr:set! fresh-starts 0 0)
+                     (for ((p 0 (+ p 1))) :while (< p d)
+                       (for ((i 0 (+ i 1))) :while (< i m)
+                         (arr:set! buffer i 0.0d0))
+                       (for ((e (arr:aref starts p) (+ e 1))) :while (< e (arr:aref starts (+ p 1)))
+                         (arr:set! buffer (arr:aref rows e) (arr:aref values e)))
+                       (let weight = (arr:aref buffer gone))
+                       (unless (== weight 0.0d0)
+                         (for ((i 0 (+ i 1))) :while (< i m)
+                           (arr:set! buffer i (- (arr:aref buffer i) (* weight (arr:aref image i)))))
+                         (arr:set! buffer gone 0.0d0))
+                       (unless (store-vector! s p filled) (cell:write! sound False)))
+                     (for ((i 0 (+ i 1))) :while (< i m)
+                       (arr:set! buffer i (arr:aref image i)))
+                     (unless (store-vector! s d filled) (cell:write! sound False))
+                     (arr:set! flags gone 0)
+                     (arr:set! left d gone)
+                     (arr:set! st 1 (+ d 1))
+                     (let spare-rows = (cell:read (.spare-rows s)))
+                     (let spare-values = (cell:read (.spare-values s)))
+                     (cell:write! (.spare-rows s) (cell:read (.vector-rows s)))
+                     (cell:write! (.spare-values s) (cell:read (.vector-values s)))
+                     (cell:write! (.vector-rows s) spare-rows)
+                     (cell:write! (.vector-values s) spare-values)
+                     (for ((q 0 (+ q 1))) :while (<= q (+ d 1))
+                       (arr:set! starts q (arr:aref fresh-starts q)))
+                     (cond
+                       ((and (cell:read sound) (prove-bounds! s))
+                        (build-kept! s)
+                        (arr:set! st 2 1)
+                        (cell:write! taken (+ (cell:read taken) 1))
+                        (values))
+                       (True
+                        (cell:write! sound False)
+                        (values))))))))))))))
+    (arr:set! st 9 (cell:read taken))
+    (cell:read sound))
+
   (declare certify! (KeptRows * F64 * F64 -> CertificateStatus))
   (define (certify! kept lower-floor upper-floor)
     "Ask that no singular value of the matrix the bounds were last proved for lie between two floors, in its own units: the gap bound below the lower, and every singular value of the kept rows above the upper, the second by the first of three proofs that resolves it: the inertia of their augmented matrix, Cholesky on their Gram matrix, and an inverse of their triangle. The bound proved on the kept rows is as large as a short ladder of trials finds, or what the third proof finds, and is read by proved-lower-bound; certificate-proof says which proof made it. See docs/rank-deficient.md."
@@ -1388,6 +1706,8 @@
     (arr:set! st 3 0)
     (withdraw-step! st)
     (arr:set! (.scale s) 3 -1.0d0)
+    (arr:set! (.scale s) 7 -1.0d0)
+    (arr:set! (.scale s) 8 -1.0d0)
     (unless (and (== (arr:aref st 0) 1) (== (arr:aref st 2) 1)) (return CertificateNothingKept))
     (unless (and (> lower-floor 0.0d0)
                  (>= upper-floor lower-floor)
@@ -1400,11 +1720,7 @@
       (return CertificateGapAboveFloor))
     (let plan = (match (cell:read (.plan s)) ((Some held) held) ((None) (return CertificateNothingKept))))
     (let symbolic = (match (cell:read (.symbolic s)) ((Some held) held) ((None) (return CertificateNothingKept))))
-    ;; The kept rows' values, divided, in their own stored order.
-    (let positions = (cell:read (.kept-positions s)))
-    (let values = (cell:read (.kept-values s)))
-    (for ((q 0 (+ q 1))) :while (< q (arr:length positions))
-      (arr:set! values q (arr:aref (.entries s) (arr:aref positions q))))
+    (take-kept-values! s)
     ;; The floor in the divided units. A ladder of bounds from the one that served last time, or
     ;; from an eighth, down by fours to the floor; the first proved is the bound.
     (let target = (* upper-floor down))
@@ -1452,9 +1768,22 @@
         ((Some proof)
          (inverse-bound! s proof)
          (arr:set! (.figures proof) 8 down)
-         (when (>= (arr:aref (.figures proof) 0) target)
-           (cell:write! proved (arr:aref (.figures proof) 0))
-           (cell:write! by 3)))))
+         (least-upper! s proof)
+         ;; What it measured of the smallest singular value, from below and from above, in the
+         ;; caller's units: downward and upward.
+         (let above = (* (arr:aref (.figures proof) 9) up))
+         (arr:set! (.scale s) 7 (inline (lowered (arr:aref (.figures proof) 0) up)))
+         (arr:set! (.scale s) 8 (if (and (finite? above) (< above fp:least-normal)) (+ above fp:least-positive) above))
+         (cond
+           ((>= (arr:aref (.figures proof) 0) target)
+            (cell:write! proved (arr:aref (.figures proof) 0))
+            (cell:write! by 3)
+            (values))
+           ;; A vector the kept rows shrink to the floor or below it: the statement asked is false.
+           ((<= (arr:aref (.figures proof) 9) target)
+            (cell:write! verdict 1)
+            (values))
+           (True (values))))))
     (cond
       ((> (cell:read proved) 0.0d0)
        (arr:set! st 7 (cell:read by))
@@ -1487,9 +1816,32 @@
       ((== (arr:aref st 7) 2) ProofCholesky)
       (True ProofInertia)))
 
+  (declare least-singular-lower-bound (KeptRows -> F64))
+  (define (least-singular-lower-bound kept)
+    "What the third proof of the latest certify! proved the kept rows' smallest singular value to exceed, whether or not that reached the floor: 0 where it proved nothing, -1 where the latest certify! did not come to the third proof or a search or an exchange came since."
+    (arr:aref (.scale (storage kept)) 7))
+
+  (declare least-singular-upper-bound (KeptRows -> F64))
+  (define (least-singular-upper-bound kept)
+    "An upper bound on the kept rows' smallest singular value from the third proof of the latest certify!: infinity where it found none, -1 where the latest certify! did not come to the third proof or a search or an exchange came since."
+    (arr:aref (.scale (storage kept)) 8))
+
+  (declare reduction-count (KeptRows -> UFix))
+  (define (reduction-count kept)
+    "Rows the latest search took out of what it first kept, as beyond the rank at its threshold; 0 when no kept set stands."
+    (let st = (.state (storage kept)))
+    (if (== (arr:aref st 0) 1) (arr:aref st 9) 0))
+
+  (declare inverse-proof-vector (KeptRows -> arr:LispArray F64))
+  (define (inverse-proof-vector kept)
+    "Not exported; read by the tests. The third proof's work array: in its first half, in the pivot order, the vector the upper bound was measured with."
+    (match (cell:read (.inverse-proof (storage kept)))
+      ((Some proof) (.work proof))
+      ((None) (arr:make 0 0.0d0))))
+
   (declare inverse-proof-figures (KeptRows -> arr:LispArray F64))
   (define (inverse-proof-figures kept)
-    "Not exported; read by the tests, which replay the third proof in exact arithmetic. The figures inverse-bound! left at the latest certificate that reached it, and at [8] the power of two the rows were divided by; empty where the third proof's storage was never made."
+    "Not exported; read by the tests, which replay the third proof in exact arithmetic. The figures inverse-bound! left at the latest certificate that reached it, at [8] the power of two the rows were divided by, and at [9] the upper bound of least-upper!; empty where the third proof's storage was never made."
     (match (cell:read (.inverse-proof (storage kept)))
       ((Some proof) (.figures proof))
       ((None) (arr:make 0 0.0d0))))
@@ -2462,6 +2814,8 @@
     (arr:set! st 3 0)
     (withdraw-step! st)
     (arr:set! (.scale s) 3 -1.0d0)
+    (arr:set! (.scale s) 7 -1.0d0)
+    (arr:set! (.scale s) 8 -1.0d0)
     (arr:set! marks 2 0)
     (take-values! s matrix)
     (unless (prove-bounds! s) (return RefreshNonFinite))

@@ -33,6 +33,10 @@ from it.
   entry at a kept row is set to zero, and the bound is proved for the vector as kept. **This is the
   expensive call**, a millisecond or so a row left out, and it allocates. It is made
   once for a kept set that will serve many matrices.
+  After the search's own pass **it takes out the rows it can show to be beyond the rank
+  at the threshold**, [as set out below](#the-rows-a-search-takes-out);
+  `reduction-count(kept)` is how many. It never returns more kept rows than the matrix
+  has columns.
 - `exchange-kept-rows!(kept, factor) -> ExchangeStatus`: **asked for, never done by a
   search.** While an entry of a kept vector exceeds `factor`, at least 2, in magnitude,
   the kept row it stands at is exchanged for the row left out whose vector holds it.
@@ -54,6 +58,10 @@ from it.
   floors in the matrix's own units.
 - `proved-lower-bound(kept)`: what the standing certificate proved of the kept rows, at
   least the upper floor asked for and usually far above it.
+- `least-singular-lower-bound(kept)`, `least-singular-upper-bound(kept)`: what the third
+  proof of the latest `certify!` measured of the kept rows' smallest singular value, from
+  below and from above, **whether or not a certificate was issued**; -1 where that call did
+  not come to the third proof. They are the measured reason of a refusal.
 - `certificate-proof(kept) -> CertificateProof`: which of the three proofs made that
   bound, `ProofInertia`, `ProofCholesky` or `ProofInverse`; `ProofNone` when no
   certificate stands.
@@ -86,7 +94,7 @@ from it.
 | FindUnderflow | The search's `RowsUnderflow`; nothing stands |
 | FindBadThreshold | The search's `RowsBadThreshold`; nothing stands |
 | FindBadDrop | The drop tolerance was not above 0 and below 1; nothing stands |
-| FindVectorRefused | The vector of a row left out could not be computed; nothing stands |
+| FindVectorRefused | The vector of a row left out could not be computed, or more rows were kept than the matrix has columns and the handle's budget does not hold what takes them out; nothing stands |
 
 | ExchangeStatus | Meaning |
 | --- | --- |
@@ -106,7 +114,7 @@ from it.
 | --- | --- |
 | Certified | The statement below is proved |
 | CertificateGapAboveFloor | The gap bound is not below the lower floor: a singular value beyond the kept count may reach it |
-| CertificateKeptNotAboveFloor | The kept rows were not proved above the upper floor, by a factorization accurate at that floor |
+| CertificateKeptNotAboveFloor | The kept rows were not proved above the upper floor, by a factorization accurate at that floor; or the third proof showed a singular value of theirs at or below it |
 | CertificateUnresolved | None of the three proofs resolves the upper floor: the first's own error exceeds it, the second's exceeds the square of the kept rows' smallest singular value, and the third's allowances reach 1 or its bound is below the floor |
 | CertificateBadFloor | A floor was not positive and finite, or the lower exceeded the upper |
 | CertificateNothingKept | No kept set stands, or its bounds do not |
@@ -254,6 +262,21 @@ A poor X costs the bound and never its truth.
 - It is tried only after the first two have returned without resolving, and where either
   proves or refuses, nothing changes.
 
+**The third proof also bounds the smallest singular value from above**, and that is how
+a refusal gets its reason. For any vector z the smallest singular value of J_S is at most
+`‖J_Sᵀ z‖ / ‖z‖`. z is three steps of the power method on `X Xᵀ`, from the unit vector at
+the longest row of X; the quotient is formed with the product's rounding added, `γ(c+2)`
+times the sum of each entry's magnitudes, and the norm's taken off.
+
+- Where that upper bound is at or below the upper floor, the outcome is
+  `CertificateKeptNotAboveFloor`: the statement asked is false, and shown false.
+- `least-singular-lower-bound` and `least-singular-upper-bound` return both bounds
+  after any `certify!` that came to the third proof. Where one singular value is well
+  below the rest they agree to a few parts in a thousand: on a consumer's matrix,
+  0.7685 and 0.7739 of the floor that was asked.
+- Where neither bound decides, the outcome is `CertificateUnresolved`, and the two
+  numbers say how wide the proof's own uncertainty is.
+
 **What a certificate cannot do is raise the kept rows' own singular values.** They can
 lie far below the matrix's, as [dependent rows](dependent-rows.md) says of any search
 that takes rows in order. On the consumer's matrix above, the 161st singular value of
@@ -302,6 +325,65 @@ the smallest positive number, 2^-1074, is added to it, and one whose exact value
 below what the format holds comes back as 2^-1074. A lower bound, `proved-lower-bound`
 and the first number of `largest-singular-bounds!`, has 2^-1074 taken from it there, not
 below zero.
+
+## The rows a search takes out
+
+The search of [dependent rows](dependent-rows.md) keeps a row that is far enough from
+the rows kept before it, and it measures that distance by its square. Two things follow,
+and a consumer met both.
+
+- **A row that depends on the others can be kept.** Below about 1.5e-8 of a row's size
+  the square is rounding, so at a threshold that fine a dependent row's computed
+  distance can come out above it. On a matrix of 161 columns, searched at 2e-8 of its
+  largest singular value, 162 rows were kept.
+- **Rows can each clear the threshold while together they do not.** A row's distance is
+  from the rows before it, and the smallest singular value of the kept set can be far
+  below every such distance. On another matrix, searched at 1e-6 of its largest singular
+  value, 159 rows were kept with a smallest singular value 25 times below the threshold,
+  where the matrix has 158 singular values above it.
+
+Neither is a kept set of the rank at the threshold. So, after its own pass,
+`find-kept-rows!` **asks whether the kept rows are proved to have every singular value
+above the threshold**, by the certificate's first proof and then its third. Where they
+are, it is done, and nothing differs from the search alone. Where they are not, the
+kept row nearest the span of the others is the candidate: its reciprocal distance is the
+length of its row of the inverse the third proof made, and that row gives its vector
+over the others.
+
+**The candidate is taken out only where that proves something**: where the gap bound
+with it out would still be at most the threshold. The matrix then has at most as many
+singular values above the threshold as the rows that remain, by
+[the gap bound's own argument](#what-is-proved), so the row was beyond the rank. Its
+vector joins the kept vectors, every vector that held it has its multiple of that vector
+taken from it, **every bound is proved again**, and the question is asked again of the
+rows that remain.
+
+Where taking it out would leave a gap bound above the threshold, nothing is taken out,
+and there are two cases the search cannot tell apart and does not need to:
+
+- the count is right and the rows are poorly conditioned, which
+  [an exchange](#exchanging-rows) is for;
+- a singular value of the matrix lies so near the threshold that no kept set is both
+  above it and within it of the rows left out. The certificate then refuses, and
+  `least-singular-upper-bound` says where that singular value is.
+
+Three more things hold.
+
+- **Kept rows never outnumber the columns.** Where they do after the search, a row the
+  factorization finds in the span of the others is taken out whatever the gap bound
+  becomes, since the count is certainly wrong. Where the handle's budget does not hold
+  the dense factorization that finds it, the outcome is `FindVectorRefused`.
+- **Fewer rows than the rank are never kept by this**: each row goes with a proof that
+  it was beyond the rank. A threshold of zero takes nothing out.
+- **Where the search's set already had every singular value above the threshold, its
+  rows, vectors and bounds are the search's, bit for bit.** The cost is one signed
+  factorization, and where that does not decide, the third proof's dense work: 7
+  milliseconds for 161 rows.
+
+The rows taken out are listed after the search's own in `left-out-rows`, and a row the
+search left out because the squares could not tell its distance from zero is not put
+back: that is [the floor of the method](dependent-rows.md#the-floor-of-the-method), and
+the row's bound shows it.
 
 ## Exchanging rows
 

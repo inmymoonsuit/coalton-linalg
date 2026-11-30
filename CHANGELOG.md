@@ -2,6 +2,30 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.26.0 — 2026-11-30
+
+`coalton-linalg/sparse/rank-deficient`. [Record](docs/batch26.md).
+
+- **`find-kept-rows!` takes out rows it can show to be beyond the rank at its
+  threshold.** The search alone could keep a dependent row at a threshold near the root
+  of a rounding, 162 rows of 161 columns on a consumer's matrix, and could keep rows
+  that each clear the threshold while together they have a singular value far below it.
+  After its own pass the search now asks whether the kept rows are proved above the
+  threshold, and where they are not, takes out the row nearest the others if the gap
+  bound stays at the threshold. **This changes what a search returns** where it kept
+  such a row; `reduction-count` says how many it took out. Where the kept rows were
+  already above the threshold, rows, vectors and bounds are what they were, bit for bit.
+- **It never returns more kept rows than columns.** Where it cannot take them out, for
+  want of budget, the outcome is `FindVectorRefused`.
+- **`certify!` says `CertificateKeptNotAboveFloor` where it said
+  `CertificateUnresolved`**, when its third proof shows a singular value of the kept rows
+  at or below the floor.
+- **New: `least-singular-lower-bound` and `least-singular-upper-bound`**, what the third
+  proof measured of the kept rows' smallest singular value, after a certificate or a
+  refusal.
+- A search costs one more signed factorization, and the third proof's dense work where
+  that does not decide.
+
 ## 0.25.0 — 2026-11-30
 
 `coalton-linalg/sparse/rank-deficient`. [Record](docs/batch25.md).

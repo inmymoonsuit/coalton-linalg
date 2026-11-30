@@ -283,6 +283,8 @@ A search withdraws the earlier set and its bounds. After the analysis only
 | `exchange-kept-rows!` | KeptRows * F64 -> ExchangeStatus; a factor of at least 2 |
 | `exchange-count` | KeptRows -> UFix; exchanges the standing set has had since its search |
 | `exchange-limit` | KeptRows -> UFix; the most exchanges one call makes |
+| `reduction-count` | KeptRows -> UFix; rows the latest search took out after its own pass, as beyond the rank at its threshold |
+| `least-singular-lower-bound`, `least-singular-upper-bound` | KeptRows -> F64; what the third proof of the latest certify! measured of the kept rows' smallest singular value, otherwise -1 |
 | `ReproveStatus` | Outcome type of reprove! |
 | `Reproved`, `ReproveNothingKept`, `ReproveNonFinite` | ReproveStatus values |
 | `reprove!` | KeptRows * coalton-linalg/sparse/csc:Matrix -> ReproveStatus; every kept vector's bound for other values of the pattern |

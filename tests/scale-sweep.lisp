@@ -623,6 +623,25 @@ function of the exponent that returns the outputs. The run's source is kept, to 
                  (sweep-out "the vector" (sweep-prefix (rd:multiplier-values kept) (rd:multiplier-count kept 0)) 0)
                  (sweep-out "the gap bound" (rd:gap-bound kept) 1 :kind :bound)))))
 
+     (sweep-entry "what the certificate's third proof measures of the kept rows' smallest singular value"
+         (rd:least-singular-lower-bound rd:least-singular-upper-bound)
+         1d-12
+         ((-1020 -1000 :no-input) (-800 1020 :exact))
+       (lambda (k)
+         ;; A chain of 24 rows, 1 on the diagonal and 5/2 before it: its smallest singular value is near 1e-9 of
+         ;; its largest, below what the first two proofs resolve.
+         (let* ((matrix (sweep-stored (sweep-rows (loop :for i :below 24
+                                                        :collect (loop :for j :below 24
+                                                                       :collect (cond ((= i j) 1) ((= j (- i 1)) 5/2) (t 0)))))
+                                      k))
+                (kept (rd:analyze matrix)) (floor (sweep-number (scale-float 1d0 -50) k)))
+           (sweep-need (rd:find-kept-rows! kept matrix 0d0 1d-12) coalton-linalg/sparse/rank-deficient:FindFound)
+           (sweep-need (rd:certify! kept floor floor) coalton-linalg/sparse/rank-deficient:Certified)
+           (when (and (zerop k) (not (eq (rd:certificate-proof kept) (coalton:coalton coalton-linalg/sparse/rank-deficient:ProofInverse))))
+             (error 'sweep-premise :text "The third proof did not make the bound."))
+           (list (sweep-out "the lower bound" (rd:least-singular-lower-bound kept) 1)
+                 (sweep-out "the upper bound" (rd:least-singular-upper-bound kept) 1 :kind :bound)))))
+
      (sweep-entry "the step on certified kept rows, the matrix and the residual scaled together"
          (rd:step! rd:step-solve-bound rd:step-bound rd:step-norm-term rd:step-outside-term rd:solve-growth
           rd:solve-backward-bound rd:predicted-rate)
