@@ -1433,8 +1433,9 @@ states of the exact ones, and a row in no dependency is labelled so."
   (let* ((entries '((0 0 1) (0 1 2) (1 1 1) (1 2 3) (2 0 2) (2 2 1) (3 0 1) (3 1 3) (3 2 3) (4 0 3) (4 1 2) (4 2 4)))
          (matrix (csc-from-entries 5 3 entries)) (kept (rd:analyze matrix)) (nan (not-a-number)))
     ;; Before a search, before a certificate, and cuts that cannot be used.
+    (assert (and (= 5 (rd:undecided-vector kept)) (= 0 (rd:undecided-entry kept))))
     (assert (and (= 1 (rd-caller:support-code kept 1d-6)) (not (rd:supports-classed? kept)) (= 0 (rd:dependent-set-count kept))
-                 (= -1d0 (rd:multiplier-error-bound kept 0))))
+                 (= -1d0 (rd:multiplier-error-bound kept 0)) (= 5 (rd:undecided-vector kept)) (= 0 (rd:undecided-entry kept))))
     (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
     (assert (= 1 (rd-caller:support-code kept 1d-6)))
     (assert (= 0 (rd-caller:certify-code kept 1d-9 1d-9)))
@@ -1466,7 +1467,9 @@ states of the exact ones, and a row in no dependency is labelled so."
             (cond
               ((= code 3)
                (assert (and (= 0 (rd:undecided-vector kept)) (= 1 (rd:undecided-entry kept)) (not (rd:supports-classed? kept)))
-                       () "Undecided at vector ~D, entry ~D." (rd:undecided-vector kept) (rd:undecided-entry kept)))
+                       () "Undecided at vector ~D, entry ~D." (rd:undecided-vector kept) (rd:undecided-entry kept))
+               (assert (= 0 (rd-caller:reprove-code kept matrix)))
+               (assert (and (= 3 (rd:undecided-vector kept)) (= 0 (rd:undecided-entry kept)))))
               (t
                (assert (and (equalp (coerce tags 'vector) (rd:dependent-sets kept)) (= 1 (rd:dependent-set-count kept))
                             (= 1 (aref (rd:support-flags kept) 0)) (= flag (aref (rd:support-flags kept) 1)))
@@ -2462,6 +2465,15 @@ certified at the consumer's floor after two exchanges, and not before."
         ;; A search again is the search's own set again.
         (assert (= 0 (rd-caller:find-code kept matrix threshold 1d-12)))
         (assert (and (equal '(109 9 37) (rd-left-out kept)) (= 0 (rd:exchange-count kept))))))
+    ;; An exchange whose new kept set exceeds the handle's entry budget leaves no kept set standing.
+    (let* ((entries (list (list 0 0 1d0) (list 1 1 1d0) (list 2 2 1d0)
+                          (list 3 0 8d0) (list 3 1 1d-10) (list 3 2 1d-10)))
+           (matrix (csc-from-entries 4 3 entries))
+           (kept (rd:analyze-with-limit matrix 9)))
+      (assert (= 0 (rd-caller:find-code kept matrix 1d-6 1d-12)))
+      (assert (handler-case (progn (rd:exchange-kept-rows! kept 2d0) nil)
+                (coalton-linalg/errors:linalgerror () t)))
+      (assert (and (not (rd:kept-found? kept)) (= 0 (rd:kept-count kept)) (= -1d0 (rd:gap-bound kept)))))
     (format t "EXCHANGE-PASS cases=~D changed=~D exchanges=~D~%" cases changed exchanges)))
 
 (defun rd-rank-above (a threshold)
@@ -2643,6 +2655,27 @@ rank at a threshold is counted exactly."
       ;; matter. Nothing is taken out.
       (let ((got (run "kept-inverse-case" 2d-8 nil)))
         (assert (and (= 161 (getf got :kept)) (= 0 (getf got :taken))) () "The matrix of Batch 24: ~S." got)))
+    ;; A drop tolerance that leaves the proved gap bound with the candidate out above the threshold keeps the row.
+    (let* ((entries (rd-chain-entries 12)) (matrix (csc-from-entries 12 12 entries)) (kept (rd:analyze matrix)))
+      (assert (= 0 (rd-caller:find-code kept matrix 1d-3 0.5d0)))
+      (assert (and (= 12 (rd:kept-count kept)) (= 0 (rd:reduction-count kept)) (<= (rd:gap-bound kept) 1d-3))))
+    ;; An inverse entry whose square overflows in candidate! still scales to the true multipliers and distance.
+    (let* ((a (scale-float 1d0 -200)) (b (scale-float 1d0 -520)) (threshold (scale-float 1d0 -240))
+           (entries (list (list 0 0 1d0) (list 0 1 1d0) (list 0 2 1d0)
+                          (list 1 0 1d0)
+                          (list 2 0 (* 2d0 a)) (list 2 1 a) (list 2 2 a) (list 2 3 b)))
+           (matrix (csc-from-entries 3 4 entries)) (kept (rd:analyze matrix)))
+      (assert (= 0 (rd-caller:find-code kept matrix threshold 1d-12)))
+      (assert (and (= 2 (rd:kept-count kept)) (= 1 (rd:reduction-count kept))
+                   (= 2 (rd:multiplier-count kept 0)) (<= (rd:gap-bound kept) threshold))))
+    ;; A triangle inverse with entries above 2^256 does not overflow the power method of least-upper!.
+    (let* ((c (scale-float 1d0 20))
+           (entries (append (loop :for i :below 27 :collect (list i i (scale-float 1d0 (- (* 2 i)))))
+                            (loop :for i :from 1 :below 27 :collect (list i (- i 1) (* c (scale-float 1d0 (- (* 2 i))))))))
+           (matrix (csc-from-entries 27 27 entries)) (kept (rd:analyze matrix)))
+      (assert (= 0 (rd-caller:find-code kept matrix 0d0 1d-12)))
+      (assert (= 2 (rd-caller:certify-code kept 1d-10 1d-10)))
+      (assert (< 0d0 (rd:least-singular-upper-bound kept) 1d-10)))
     (format t "KEPT-REDUCTION-PASS chains=~D reduced=~D rows-taken=~D~%" cases reduced rows-taken)))
 
 (defun run-rank-deficient-tests ()
