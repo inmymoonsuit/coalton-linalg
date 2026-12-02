@@ -99,7 +99,9 @@
     (for ((j 0 (+ j 1))) :while (< j n)
       (let sum = (cell:new 0.0d0))
       (for ((q (arr:aref pointers j) (+ q 1))) :while (< q (arr:aref pointers (+ j 1)))
-        (cell:write! sum (+ (cell:read sum) (* (arr:aref entries q) (arr:aref v (arr:aref indices q))))))
+        (let vj = (arr:aref v (arr:aref indices q)))
+        (unless (== vj 0.0d0)
+          (cell:write! sum (+ (cell:read sum) (* (arr:aref entries q) vj)))))
       (arr:set! out j (cell:read sum))))
 
   (declare product-bound! (UFix * arr:LispArray UFix * arr:LispArray UFix * arr:LispArray F64
@@ -202,9 +204,10 @@
           (arr:set! gradient i 0.0d0))
         (for ((j 0 (+ j 1))) :while (< j n)
           (let v = (arr:aref across j))
-          (for ((q (arr:aref pointers j) (+ q 1))) :while (< q (arr:aref pointers (+ j 1)))
-            (let i = (arr:aref indices q))
-            (arr:set! gradient i (+ (arr:aref gradient i) (* (arr:aref entries q) v)))))
+          (unless (== v 0.0d0)
+            (for ((q (arr:aref pointers j) (+ q 1))) :while (< q (arr:aref pointers (+ j 1)))
+              (let i = (arr:aref indices q))
+              (arr:set! gradient i (+ (arr:aref gradient i) (* (arr:aref entries q) v))))))
         (cond
           ((== (ldlt:solve-skipping! factor gradient out) ldlt:SolveSuccess)
            (for ((i 0 (+ i 1))) :while (< i m)

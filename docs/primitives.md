@@ -127,7 +127,7 @@ A scan folds each equal-coordinate run under the selected duplicate policy.
 Transpose counts entries per destination column, prefix-sums counts, then scatters
 while visiting original columns in ascending order. This yields sorted destination
 rows directly: O(m+n+nnz) time/storage. Permute validates both bijections and
-uses the COO constructor to recover canonical order: O(m+n+nnz log nnz).
+scatters by row then column to recover canonical order: O(m+n+nnz).
 Products cost O(m+n+nnz), including input validation and result initialization.
 Allocating products create O(output length) storage; buffered products do not.
 Norms take O(vector length) time with constant scalar workspace.
