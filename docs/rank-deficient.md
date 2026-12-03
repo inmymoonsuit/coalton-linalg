@@ -358,6 +358,13 @@ vector joins the kept vectors, every vector that held it has its multiple of tha
 taken from it, **every bound is proved again**, and the question is asked again of the
 rows that remain.
 
+**The proof is the gap bound as proved, not as expected.** The vectors are cut at the
+drop tolerance and their bounds carry rounding allowances, so the gap bound proved with
+the row out can be above what was expected of it. Where it is above the threshold the
+row is put back: its flag, the vectors and their bounds are the search's again, and the
+search's set stands. With a drop tolerance of a half, a chain of 12 rows searched at
+1e-3 would otherwise lose a row and report a gap bound of 0.43.
+
 Where taking it out would leave a gap bound above the threshold, nothing is taken out,
 and there are two cases the search cannot tell apart and does not need to:
 

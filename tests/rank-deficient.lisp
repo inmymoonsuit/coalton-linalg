@@ -2658,7 +2658,21 @@ rank at a threshold is counted exactly."
     ;; A drop tolerance that leaves the proved gap bound with the candidate out above the threshold keeps the row.
     (let* ((entries (rd-chain-entries 12)) (matrix (csc-from-entries 12 12 entries)) (kept (rd:analyze matrix)))
       (assert (= 0 (rd-caller:find-code kept matrix 1d-3 0.5d0)))
-      (assert (and (= 12 (rd:kept-count kept)) (= 0 (rd:reduction-count kept)) (<= (rd:gap-bound kept) 1d-3))))
+      (assert (and (= 12 (rd:kept-count kept)) (= 0 (rd:reduction-count kept)) (<= (rd:gap-bound kept) 1d-3)))
+      ;; The row put back is a kept row again in everything that follows: the certificate's bound is true of all
+      ;; twelve rows, exactly, and a step on a residual in their range is their own solution, -(1, ..., 12).
+      (let* ((a (dr-dense 12 12 entries)) (out (zeros 12))
+             (residual (coerce (loop :for i :below 12 :collect (float (loop :for j :below 12 :sum (* (aref a i j) (+ j 1))) 1d0))
+                               '(simple-array double-float (*)))))
+        (assert (null (rd-left-out kept)))
+        (rd-check-bounds "a row put back" kept matrix a 12)
+        (assert (= 0 (rd-caller:certify-code kept 1d-6 1d-6)))
+        (assert (rd-proved-p a kept 12 (rd:proved-lower-bound kept)) () "A row put back: the bound ~E is not true."
+                (rd:proved-lower-bound kept))
+        (assert (= 0 (rd-caller:step-code kept residual out)))
+        (assert (<= 0d0 (rd:step-bound kept) 1d-8) () "A row put back: a step bound of ~E." (rd:step-bound kept))
+        (dotimes (j 12)
+          (assert (< (abs (+ (aref out j) j 1)) 1d-6) () "A row put back: the step's entry ~D is ~S." j (aref out j)))))
     ;; An inverse entry whose square overflows in candidate! still scales to the true multipliers and distance.
     (let* ((a (scale-float 1d0 -200)) (b (scale-float 1d0 -520)) (threshold (scale-float 1d0 -240))
            (entries (list (list 0 0 1d0) (list 0 1 1d0) (list 0 2 1d0)
@@ -2676,6 +2690,28 @@ rank at a threshold is counted exactly."
       (assert (= 0 (rd-caller:find-code kept matrix 0d0 1d-12)))
       (assert (= 2 (rd-caller:certify-code kept 1d-10 1d-10)))
       (assert (< 0d0 (rd:least-singular-upper-bound kept) 1d-10)))
+    ;; A bound the third proof made is kept for the next certificate of the same kept rows and values, and for no
+    ;; others: asked twice it is the same number, and after a reproof for other values it is a bound of those,
+    ;; exactly. The second matrix's smallest singular value is far below the first's.
+    (flet ((chain (before) (append (loop :for i :below 24 :collect (list i i 1))
+                                   (loop :for i :from 1 :below 24 :collect (list i (- i 1) before)))))
+      (let* ((first-matrix (csc-from-entries 24 24 (chain 2.5d0))) (other (chain 3d0))
+             (other-matrix (csc-from-entries 24 24 other)) (b (dr-dense 24 24 other)) (kept (rd:analyze first-matrix)))
+        (assert (= 0 (rd-caller:find-code kept first-matrix 0d0 1d-12)))
+        (assert (= 0 (rd-caller:certify-code kept 1d-30 1d-30)))
+        (assert (= 3 (rd-caller:proof-code kept)))
+        (let ((first (rd:proved-lower-bound kept)))
+          (assert (= 0 (rd-caller:certify-code kept 1d-30 1d-30)))
+          (assert (= first (rd:proved-lower-bound kept)) () "Asked twice of the same values: ~E, then ~E." first
+                  (rd:proved-lower-bound kept))
+          (assert (= 0 (rd-caller:reprove-code kept other-matrix)))
+          (assert (= 0 (rd-caller:certify-code kept 1d-30 1d-30)))
+          (assert (= 3 (rd-caller:proof-code kept)))
+          (assert (rd-proved-p b kept 24 (rd:proved-lower-bound kept)) ()
+                  "After a reproof for other values the bound is ~E, which is not true of them; it was ~E of the first."
+                  (rd:proved-lower-bound kept) first)
+          (assert (< (rd:proved-lower-bound kept) (* 0.1d0 first)) ()
+                  "The premise: the other values' bound, ~E, is far below the first's, ~E." (rd:proved-lower-bound kept) first))))
     (format t "KEPT-REDUCTION-PASS chains=~D reduced=~D rows-taken=~D~%" cases reduced rows-taken)))
 
 (defun run-rank-deficient-tests ()

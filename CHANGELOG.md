@@ -2,6 +2,34 @@
 
 Changes a caller can meet. Each release's evidence is in the batch record it links.
 
+## 0.26.1 — 2026-12-02
+
+`coalton-linalg/sparse/rank-deficient`, `coalton-linalg/sparse/spd-ldlt`,
+`coalton-linalg/sparse/csc`. A contribution by Robert Smith, pull request 3, with two
+tests added in review. [Record](docs/batch27.md).
+
+- **`find-kept-rows!` puts a row back where taking it out proved nothing.** 0.26.0
+  decided on the gap bound it expected with the row out. With a coarse drop tolerance
+  the bound then proved could be far above the threshold, and the row stayed out: a
+  chain of 12 at a threshold of 1e-3 and a drop of 0.5 came back with 11 rows and a gap
+  bound of 0.43. The proved bound decides now, and the search's set stands where it is
+  above the threshold.
+- A kept row whose inverse entries overflow when squared gets its true vector and
+  distance, where its vector came out empty; and `least-singular-upper-bound` stays
+  finite there, so `certify!` says `CertificateKeptNotAboveFloor` where it said
+  `CertificateUnresolved`.
+- `find-kept-rows!` returns `FindNonFinite` where the third proof's factorization does
+  not run; the search's set stood before.
+- `kept-found?` is false after `exchange-kept-rows!` raises a budget error; it stayed
+  true over storage of the set before the exchange.
+- `undecided-vector` is the row count on a new handle and after a reproof, as its
+  contract says, where it was 0 or the last classing's.
+- **Faster, with the same results.** `certify!` uses the bound the search's third proof
+  has just made for the same kept rows and values; the search tries the Gram proof
+  before the dense one; `csc:permute` is a counting scatter; null vectors of skipped
+  pivots are found without a scan. On 164 rows by 161 columns a search goes from 6.6 to
+  4.4 milliseconds and a search with its first certificate from 13.5 to 4.8.
+
 ## 0.26.0 — 2026-11-30
 
 `coalton-linalg/sparse/rank-deficient`. [Record](docs/batch26.md).
